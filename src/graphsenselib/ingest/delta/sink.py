@@ -307,7 +307,7 @@ class DeltaTableWriter:
                         schema_mode="merge",
                         predicate=predicate,
                         storage_options=storage_options,
-                        writer_properties=writer_properties,  # ty: ignore[invalid-argument-type]
+                        writer_properties=writer_properties,
                     )
                     not_written = False
                 except ArrowInvalid as e:
@@ -373,7 +373,7 @@ def read_table(path: str, table_name: str):
     if not path.startswith("s3://"):
         table_path = f"{path}/{table_name}"
         table = dl.DeltaTable(table_path)
-        return table.to_pandas()
+        return table.to_pandas(engine="datafusion")
     else:
         raise NotImplementedError("Reading from s3 not implemented yet")
 

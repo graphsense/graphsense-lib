@@ -2123,7 +2123,7 @@ requires-dist = [
     { name = "eth-hash", specifier = ">=0.3.0" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.115.0" },
     { name = "fastapi", extras = ["all"], marker = "extra == 'tagstore'", specifier = ">=0.115.0" },
-    { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4.0,<5.0" },
+    { name = "fastmcp", marker = "extra == 'mcp'", specifier = ">=4.2,<5.0" },
     { name = "filelock", specifier = ">=3.16" },
     { name = "gitpython", marker = "extra == 'tagstore'", specifier = ">=3.1" },
     { name = "giturlparse", marker = "extra == 'tagstore'", specifier = ">=0.10" },
