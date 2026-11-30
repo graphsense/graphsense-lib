@@ -41,7 +41,9 @@ class ExternalConversion(BaseModel):
     protocol_app: Optional[StrictStr] = Field(default=None, description="Bridge rows: the app on top of the protocol, where known (LayerZero: stargate, usdt0). New values may be added.")
     transfer_id: Optional[StrictStr] = Field(default=None, description="Bridge rows: the protocol's own id of the transfer, where known (Across: the deposit id; deBridge: the order id; LayerZero: the message guid; Wormhole: the VAA id; CCTP: Circle's nonce; Relay: the order id).")
     partial_reason: Optional[StrictStr] = Field(default=None, description="Bridge rows: set when the row is not final, because a lookup on the other chain failed (counter_lookup_failed) or ran out of time (counter_lookup_timeout). Ask again later.")
-    __properties: ClassVar[List[str]] = ["conversion_type", "from_address", "to_address", "from_asset", "to_asset", "from_amount", "to_amount", "from_asset_transfer", "to_asset_transfer", "from_network", "to_network", "from_is_supported_asset", "to_is_supported_asset", "protocol", "protocol_app", "transfer_id", "partial_reason"]
+    from_route: Optional[List[StrictStr]] = Field(default=None, description="Bridge rows: the ids (<tx_hash>_T<n>, as in from_asset_transfer) of the source tx's token transfers that carried the bridged asset from its origin, through router or executor contracts, to the source leg's payer, in flow order. Absent when not known or empty.")
+    to_route: Optional[List[StrictStr]] = Field(default=None, description="Bridge rows: the ids (<tx_hash>_T<n>, as in to_asset_transfer) of the destination tx's token transfers that carry the paid asset onward from the destination leg's payee, in flow order. Absent when not known or empty.")
+    __properties: ClassVar[List[str]] = ["conversion_type", "from_address", "to_address", "from_asset", "to_asset", "from_amount", "to_amount", "from_asset_transfer", "to_asset_transfer", "from_network", "to_network", "from_is_supported_asset", "to_is_supported_asset", "protocol", "protocol_app", "transfer_id", "partial_reason", "from_route", "to_route"]
 
     @field_validator('conversion_type')
     def conversion_type_validate_enum(cls, value):
@@ -118,7 +120,9 @@ class ExternalConversion(BaseModel):
             "protocol": obj.get("protocol"),
             "protocol_app": obj.get("protocol_app"),
             "transfer_id": obj.get("transfer_id"),
-            "partial_reason": obj.get("partial_reason")
+            "partial_reason": obj.get("partial_reason"),
+            "from_route": obj.get("from_route"),
+            "to_route": obj.get("to_route")
         })
         return _obj
 

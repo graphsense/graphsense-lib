@@ -321,3 +321,23 @@ class ExternalConversion(APIModel):
             " time (counter_lookup_timeout). Ask again later."
         ),
     )
+    # set by an external backend only; rows graphsense-lib computes itself
+    # (THORChain, Symbiosis, local halves) have none
+    from_route: Optional[list[str]] = Field(
+        default=None,
+        description=(
+            "Bridge rows: the ids (<tx_hash>_T<n>, as in from_asset_transfer) of"
+            " the source tx's token transfers that carried the bridged asset from"
+            " its origin, through router or executor contracts, to the source"
+            " leg's payer, in flow order. Absent when not known or empty."
+        ),
+    )
+    to_route: Optional[list[str]] = Field(
+        default=None,
+        description=(
+            "Bridge rows: the ids (<tx_hash>_T<n>, as in to_asset_transfer) of"
+            " the destination tx's token transfers that carry the paid asset"
+            " onward from the destination leg's payee, in flow order. Absent"
+            " when not known or empty."
+        ),
+    )

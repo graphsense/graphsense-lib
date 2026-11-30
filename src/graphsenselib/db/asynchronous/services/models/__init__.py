@@ -390,6 +390,12 @@ class ExternalConversion(BaseModel):
     # an external backend's row that is not final says why (a lookup failed
     # or was cut off); None on every row of our own
     partial_reason: Optional[str] = None
+    # an external backend's bridge row: the ids (<hash>_T<n>) of the Transfers
+    # that carried the asset to the source leg's payer (from_route) and on
+    # from the destination leg's payee (to_route), in flow order; None on
+    # every row of our own
+    from_route: Optional[List[str]] = None
+    to_route: Optional[List[str]] = None
 
 
 class LinkUtxo(BaseModel):
