@@ -2,7 +2,6 @@
 
 import pytest
 from redis import asyncio as aioredis
-from redis.exceptions import ConnectionError
 
 from graphsenselib.web.redis_client import (
     HEALTH_CHECK_INTERVAL_S,
@@ -46,20 +45,19 @@ def _url():
 
 @pytest.mark.asyncio
 async def test_survives_killed_connections(redis_client):
-    """Server-side kill of the pooled connection, as a Redis restart does."""
-    url = _url()
-    plain = aioredis.from_url(url)
-    robust = make_async_redis(url)
+    """Server-side kill of the pooled connection, as a Redis restart does.
+
+    Up to redis-py 8.1 a plain ``from_url()`` client failed the next request
+    here with ``ConnectionError``; 8.2 recovers on its own, so only the
+    helper's client is asserted on.
+    """
+    robust = make_async_redis(_url())
     try:
-        await plain.set("rc:plain", 1)
         await robust.set("rc:robust", 1)
 
         killed = await redis_client.client_kill_filter(_type="normal", skipme=True)
-        assert killed >= 2
+        assert killed >= 1
 
-        with pytest.raises(ConnectionError):
-            await plain.incr("rc:plain")
         assert await robust.incr("rc:robust") == 2
     finally:
-        await plain.aclose()
         await robust.aclose()

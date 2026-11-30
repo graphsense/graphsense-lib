@@ -169,7 +169,7 @@ clustering = [
 
 mcp = [
     "graphsense-lib[web]",
-    "fastmcp>=4.0,<5.0",
+    "fastmcp>=4.2,<5.0",
     "pyyaml>=6.0",
 ]
 
