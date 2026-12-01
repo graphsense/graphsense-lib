@@ -202,7 +202,44 @@ async def get_tx_conversions(
         if not any(row is pair for pair in paired)
         and _is_fill_here(row, result, currency, identifier)
     ]
-    return local + kept + paired + fills
+    return _routes_beside_swaps(local + kept + paired + fills)
+
+
+def _routes_beside_swaps(rows: list[ExternalConversion]) -> list[ExternalConversion]:
+    """`rows` with each bridge row's routes cut where a dex_swap row of the
+    answer names one of their transfers, as the backend cuts its own (D-41):
+    `from_route` keeps what comes after the last such transfer, `to_route`
+    what comes before the first. The swaps here are ours and the routes the
+    backend's, so the backend could not cut them against each other."""
+    named = {
+        transfer.lower().removeprefix("0x")
+        for row in rows
+        if row.conversion_type == "dex_swap"
+        for transfer in (row.from_asset_transfer, row.to_asset_transfer)
+    }
+    if not named:
+        return rows
+    return [
+        _cut_routes(row, named) if row.conversion_type == "bridge_tx" else row
+        for row in rows
+    ]
+
+
+def _cut_routes(row: ExternalConversion, named: set[str]) -> ExternalConversion:
+    source = row.from_route or []
+    after = max(
+        (i + 1 for i, hop in enumerate(source) if hop.lower() in named), default=0
+    )
+    onward = row.to_route or []
+    before = next(
+        (i for i, hop in enumerate(onward) if hop.lower() in named), len(onward)
+    )
+    return row.model_copy(
+        update={
+            "from_route": source[after:] or None,
+            "to_route": onward[:before] or None,
+        }
+    )
 
 
 def _is_fill_here(row: ExternalConversion, result, currency: str, identifier) -> bool:
