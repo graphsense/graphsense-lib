@@ -17,6 +17,9 @@ Use one changelog file, but separate entries by track in each release window.
 #### Added
 - **`is_possible_service` on cluster responses** (`GET /{currency}/clusters/{cluster}`, `GET /{currency}/addresses/{address}/cluster`, embedded neighbor clusters, bulk). The same structural judgment as on address responses, from the same functions: on UTXO networks more than 100 addresses or an in/out degree above 7500, on account networks (where the cluster is the address) the address rules including the tx rate. An address and its cluster now always agree, so a client that loads only clusters no longer needs its own copy of the thresholds. Computed from the cluster row the response is built from: no extra database reads. Absent from older servers and from external backends.
 
+#### Fixed
+- **An MCP client hanging up just as the server starts its reply no longer logs `RuntimeError: No response returned.`** The `/mcp` mount counted the reply as started before it was out. When the disconnect cancelled that send, the start was lost and the mount did not send its 499. It now counts the start only once it is out, and answers this case like the others: an empty 499 and one WARNING (`mcp/disconnect.py`).
+
 ## [2.22.0] - 2026-11-25
 
 ### Upgrade notes
