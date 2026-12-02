@@ -137,3 +137,92 @@ class TestVacuumRetention:
         base_dir = str(Path(delta_table_dir) / "eth")
         connector = DeltaTableConnector(base_directory=base_dir, s3_credentials=None)
         assert connector.get_last_completed_vacuum_date("block") is None
+
+
+class TestFilesOfPartitions:
+    """Only the files of the queried partitions reach duckdb (eth sync,
+    duckdb 2.0: one request per listed file exhausted its retry quota)."""
+
+    def test_keeps_only_wanted_partitions(self):
+        from graphsenselib.utils.DeltaTableConnector import files_of_partitions
+
+        files = [
+            "s3://raw-data/eth/trace/partition=1089/part-0.parquet",
+            "s3://raw-data/eth/trace/partition=1090/part-0.parquet",
+            "s3://raw-data/eth/trace/partition=1090/part-1.parquet",
+            "s3://raw-data/eth/trace/partition%3D1091/part-0.parquet",
+        ]
+        assert files_of_partitions(files, {1090}) == files[1:3]
+        assert files_of_partitions(files, [1091]) == files[3:]
+
+    def test_files_without_partition_dir_are_kept(self):
+        from graphsenselib.utils.DeltaTableConnector import files_of_partitions
+
+        files = ["/t/part-0.parquet", "/t/partition=1/part-0.parquet"]
+        assert files_of_partitions(files, {2}) == ["/t/part-0.parquet"]
+
+    def test_no_match_returns_all_files(self):
+        from graphsenselib.utils.DeltaTableConnector import files_of_partitions
+
+        files = ["/t/partition=1/a.parquet", "/t/partition=2/b.parquet"]
+        assert files_of_partitions(files, {7}) == files
+
+
+@pytest.fixture
+def partitioned_table_dir():
+    """eth-style table with three partitions (PARTITIONSIZES['eth'] = 10000)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        table_path = str(Path(tmpdir) / "eth" / "block")
+        schema = pa.schema(
+            [
+                ("block_id", pa.int64()),
+                ("partition", pa.int32()),
+                ("value", pa.string()),
+            ]
+        )
+        ids = [5, 10_005, 10_006, 20_007]
+        write_deltalake(
+            table_path,
+            pa.table(
+                {
+                    "block_id": ids,
+                    "partition": [i // 10_000 for i in ids],
+                    "value": [f"v{i}" for i in ids],
+                },
+                schema=schema,
+            ),
+            partition_by=["partition"],
+        )
+        yield tmpdir
+
+
+class TestQueryBlocksReadsOnlyNeededPartitions:
+    def test_only_the_partition_of_the_blocks_is_scanned(
+        self, partitioned_table_dir, monkeypatch
+    ):
+        import graphsenselib.utils.DeltaTableConnector as mod
+
+        base_dir = str(Path(partitioned_table_dir) / "eth")
+        connector = DeltaTableConnector(base_directory=base_dir, s3_credentials=None)
+        assert len(connector.get_table_files(connector.get_table_path("block"))) == 3
+
+        seen = []
+        original = mod.files_of_partitions
+
+        def spy(files, partitions):
+            out = original(files, partitions)
+            seen.append(out)
+            return out
+
+        monkeypatch.setattr(mod, "files_of_partitions", spy)
+        df = connector.select_columns("block", [10_005, 10_006], ["block_id", "value"])
+
+        assert sorted(df["block_id"].tolist()) == [10_005, 10_006]
+        assert len(seen) == 1 and len(seen[0]) == 1
+        assert "partition=1" in seen[0][0]
+
+    def test_blocks_in_several_partitions(self, partitioned_table_dir):
+        base_dir = str(Path(partitioned_table_dir) / "eth")
+        connector = DeltaTableConnector(base_directory=base_dir, s3_credentials=None)
+        df = connector.select_columns("block", [5, 20_007], ["block_id"])
+        assert sorted(df["block_id"].tolist()) == [5, 20_007]
