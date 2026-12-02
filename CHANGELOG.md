@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [2.22.1] - 2026-12-02
+
+### Fixed
+- **ZEC ingest from Zebra 7.2.0 nodes.** Zebra 7.2.0 adds `nsmValueBalance` (the NU7 Network Sustainability Mechanism balance) to verbose `getblock` responses, and the strict RPC field check rejected every block with `Unknown RPC fields ['nsmValueBalance']`. The field is not stored and is now ignored like `chainSupply` and `valuePools`. Upgrade the ingest before or together with a Zebra 7.2.0 node.
+
 ## [2.22.0] - 2026-11-25
 
 ### Upgrade notes
