@@ -1,17 +1,20 @@
 import importlib
 import asyncio
+import atexit
 import json
 import logging
 import logging.handlers
 import os
+import queue
 import re
+import time
 import traceback
 from contextlib import asynccontextmanager, suppress
 from html import escape
 from typing import Any, Optional
 
-import httpx
 import yaml
+from cassandra.cluster import NoHostAvailable
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
@@ -26,6 +29,7 @@ from graphsenselib.config import AppConfig
 from graphsenselib.config.tagstore_config import set_active_tagstore_config
 from graphsenselib.web.version import __api_version__
 from graphsenselib.db.asynchronous.services.tags_service import ConceptProtocol
+from graphsenselib.defi.bridging.delegated import DELEGATED_BRIDGES
 from graphsenselib.errors import (
     AddressNotFoundException,
     BadUserInputException,
@@ -44,12 +48,16 @@ from graphsenselib.utils.address import (
     address_checksum_invalid,
     bech32_mixed_case,
 )
-from graphsenselib.utils.slack import SlackLogHandler
+from graphsenselib.utils.slack_aggregation import (
+    RedisBurstCoordinator,
+    SlackBurstHandler,
+)
 
 from graphsenselib.web.builtin.plugins.obfuscate_tags.obfuscate_tags import (
     ObfuscateTags,
 )
 from graphsenselib.web.config import (
+    KNOWN_BRIDGES,
     CurrencyRolesConfig,
     FileStoreConfig,
     GSRestConfig,
@@ -65,6 +73,9 @@ from graphsenselib.web.middleware.external_backends import (
     RETRY_AFTER_HEADER,
     SERVED_BY_HEADER,
     ExternalBackendMiddleware,
+    RequestIdFilter,
+    RequestIdMiddleware,
+    make_backend_client,
 )
 from graphsenselib.web.middleware.plugins import PluginMiddleware
 from graphsenselib.web.plugins import get_subclass
@@ -465,17 +476,60 @@ def load_config(config_file: str) -> dict:
     return resolve_env_vars(config)
 
 
+def _slack_coordinator(slack_config, fallback_redis_url, environment):
+    """Redis coordination of the workers' Slack messages, or None."""
+    if not slack_config.coordinate_workers or slack_config.window_s <= 0:
+        return None
+    url = slack_config.redis_url or fallback_redis_url
+    if not url:
+        return None
+    from graphsenselib.web.redis_client import redact_redis_url
+
+    try:
+        coordinator = RedisBurstCoordinator(url, environment)
+    except Exception as e:  # e.g. a malformed URL: post per worker instead
+        logger.warning(
+            "Slack notifications: no worker coordination (%s): %r",
+            redact_redis_url(url),
+            e,
+        )
+        return None
+    logger.info(
+        "Slack notifications: workers coordinated through Redis at %s",
+        redact_redis_url(url),
+    )
+    return coordinator
+
+
 def setup_logging(
     app_logger,
     slack_exception_hook,
     default_environment: Optional[str],
     logging_config: LoggingConfig,
+    fallback_redis_url: Optional[str] = None,
 ):
     level = logging_config.level.upper()
     level = getattr(logging, level)
     FORMAT = "%(asctime)s %(message)s"
     logging.basicConfig(format=FORMAT)
     app_logger.setLevel(level)
+    # The external backends middleware logs to a sibling logger tree: without
+    # its own level it would keep the root's WARNING and drop its INFO lines.
+    backends_logger = logging.getLogger(
+        "graphsenselib.web.middleware.external_backends"
+    )
+    backends_logger.setLevel(level)
+    # likewise the bridge readers, whose skipped-burn lines are INFO
+    logging.getLogger("graphsenselib.defi.bridging").setLevel(level)
+    # The request's id (RequestIdMiddleware) on their lines, installed once.
+    # A logger's filters apply to the records it creates, not to a child's
+    # that propagate through it, so the filter goes on the logger of the
+    # module that logs the skipped-burn lines (defi/bridging/delegated.py),
+    # not on the readers' parent.
+    delegated_logger = logging.getLogger("graphsenselib.defi.bridging.delegated")
+    for request_logger in (backends_logger, delegated_logger):
+        if not any(isinstance(f, RequestIdFilter) for f in request_logger.filters):
+            request_logger.addFilter(RequestIdFilter())
 
     logging.getLogger("asyncio").setLevel(logging.WARNING)
     logging.getLogger("uvicorn").setLevel(logging.WARNING)
@@ -499,20 +553,37 @@ def setup_logging(
         # REST routes.
         mcp_logger = logging.getLogger("graphsenselib.mcp")
         # The external backends middleware logs at ERROR exactly once per
-        # outage of a backend (its module docstring), a sibling tree as well.
-        backends_logger = logging.getLogger(
-            "graphsenselib.web.middleware.external_backends"
+        # outage of a backend (its module docstring).
+        slack_loggers = (app_logger, mcp_logger, backends_logger)
+        # A second setup (tests, app factory called again) replaces the
+        # handlers instead of stacking another sender thread per call.
+        for lg in slack_loggers:
+            for old in [h for h in lg.handlers if isinstance(h, SlackBurstHandler)]:
+                lg.removeHandler(old)
+                old.close()
+        slack_config = logging_config.slack
+        coordinator = _slack_coordinator(
+            slack_config, fallback_redis_url, default_environment
         )
+        # One handler per webhook, shared by the three loggers, so that their
+        # errors are collapsed together. It posts from its own thread: the
+        # logging call only enqueues (2026-11-23: a burst of Cassandra errors
+        # posted one blocking request per error from the event loop).
         for h in slack_exception_hook.hooks:
-            slack_handler = SlackLogHandler(h, environment=default_environment)
+            slack_handler = SlackBurstHandler(
+                h,
+                environment=default_environment,
+                window_s=slack_config.window_s,
+                traceback_lines=slack_config.traceback_lines,
+                queue_size=slack_config.queue_size,
+                coordinator=coordinator,
+            )
             slack_handler.setLevel("ERROR")
-            app_logger.addHandler(slack_handler)
-            mcp_handler = SlackLogHandler(h, environment=default_environment)
-            mcp_handler.setLevel("ERROR")
-            mcp_logger.addHandler(mcp_handler)
-            backends_handler = SlackLogHandler(h, environment=default_environment)
-            backends_handler.setLevel("ERROR")
-            backends_logger.addHandler(backends_handler)
+            slack_handler.setFormatter(
+                logging.Formatter("%(levelname)s %(name)s: %(message)s")
+            )
+            for lg in slack_loggers:
+                lg.addHandler(slack_handler)
 
     smtp = logging_config.smtp
     if not smtp:
@@ -536,7 +607,18 @@ def setup_logging(
     )
 
     handler.setLevel(getattr(logging, smtp.level))
-    app_logger.addHandler(handler)
+    # SMTPHandler connects and sends inside emit(): from the request that
+    # would block the event loop for the whole SMTP dialogue, so it runs
+    # behind a queue in its own listener thread.
+    log_queue: queue.Queue = queue.Queue(maxsize=1000)
+    queue_handler = logging.handlers.QueueHandler(log_queue)
+    queue_handler.setLevel(handler.level)
+    listener = logging.handlers.QueueListener(
+        log_queue, handler, respect_handler_level=True
+    )
+    listener.start()
+    atexit.register(listener.stop)
+    app_logger.addHandler(queue_handler)
 
 
 def log_slack_notification_status(
@@ -749,11 +831,14 @@ async def setup_services(app: FastAPI):
 
     if config.tag_access_logger and config.tag_access_logger.enabled:
         logger.info("Tag access logging is enabled.")
-        from redis import asyncio as aioredis
+        from graphsenselib.web.redis_client import make_async_redis, redact_redis_url
 
         redis_url = config.tag_access_logger.redis_url or "redis://localhost"
-        logger.info(f"Connecting to Redis at {redis_url} for tag access logging.")
-        redis_client = await aioredis.from_url(redis_url)
+        logger.info(
+            "Connecting to Redis at %s for tag access logging.",
+            redact_redis_url(redis_url),
+        )
+        redis_client = await make_async_redis(redis_url)
         log_tag_access_prefix = config.tag_access_logger.prefix
     else:
         redis_client = None
@@ -766,14 +851,16 @@ async def setup_services(app: FastAPI):
     # separate from the tag-access Redis client so the two features can be
     # enabled independently.
     if config.file_store and config.file_store.enabled:
-        from redis import asyncio as aioredis
-
         from graphsenselib.web.file_store import RedisFileStore
+        from graphsenselib.web.redis_client import make_async_redis, redact_redis_url
 
         fs_cfg = config.file_store
         fs_redis_url = fs_cfg.redis_url or "redis://localhost"
-        logger.info("Connecting to Redis at %s for the file store.", fs_redis_url)
-        fs_redis = await aioredis.from_url(fs_redis_url)
+        logger.info(
+            "Connecting to Redis at %s for the file store.",
+            redact_redis_url(fs_redis_url),
+        )
+        fs_redis = await make_async_redis(fs_redis_url)
         app.state.file_store = RedisFileStore(
             fs_redis,
             key_prefix=fs_cfg.key_prefix,
@@ -878,6 +965,11 @@ async def lifespan(app: FastAPI):
     await teardown_database(app)
 
 
+# A Cassandra outage logs one ERROR, then warnings until this long without
+# a NoHostAvailable (database_unavailable_handler).
+DB_UNAVAILABLE_QUIET_S = 120
+
+
 def _get_request_context(request: Request) -> str:
     """Get user and URL context for error logging."""
     username = request.headers.get("X-Consumer-Username", "unknown")
@@ -957,6 +1049,38 @@ def _register_exception_handlers(app: FastAPI):
         return JSONResponse(
             status_code=408,
             content={"detail": "Request timeout"},
+        )
+
+    # time of the last NoHostAvailable in this worker (None: none yet)
+    db_unavailable: dict = {"last": None}
+
+    @app.exception_handler(NoHostAvailable)
+    async def database_unavailable_handler(request: Request, exc: NoHostAvailable):
+        # The driver has no usable connection to any Cassandra node (all
+        # marked down, pools shut down or overloaded): a temporary outage of
+        # the database, not a bug of this request. 503 tells clients to retry
+        # (the dashboard does, with backoff); a 500 per request also posted
+        # one Slack message each (2026-11-23). One ERROR per outage, the
+        # rest are warnings.
+        now = time.monotonic()
+        last = db_unavailable["last"]
+        first = last is None or now - last > DB_UNAVAILABLE_QUIET_S
+        db_unavailable["last"] = now
+        msg = (
+            f"Cassandra unavailable (NoHostAvailable), answering 503 | "
+            f"{_get_request_context(request)} | {str(exc)[:500]}"
+        )
+        if first:
+            logger.error(
+                msg + f" (further ones are warnings until "
+                f"{DB_UNAVAILABLE_QUIET_S}s without one)"
+            )
+        else:
+            logger.warning(msg)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Database temporarily unavailable, please retry"},
+            headers={"Retry-After": "5"},
         )
 
     @app.exception_handler(Exception)
@@ -1112,17 +1236,64 @@ def _currency_role_gate(config: GSRestConfig):
     return roles_config, set()
 
 
+def _warn_unknown_included_bridges(config: GSRestConfig):
+    """A name in included_bridges that no reader knows enables nothing, and
+    nothing else would say so: the bridge is just missing from every
+    conversions answer. Warn, don't fail, as one config may be shared with an
+    older or newer image that knows other names. Exact match: the readers
+    compare case-sensitively."""
+    unknown = [
+        name
+        for i, name in enumerate(config.included_bridges)
+        if name not in KNOWN_BRIDGES and name not in config.included_bridges[:i]
+    ]
+    if unknown:
+        logger.warning(
+            "included_bridges names bridges no reader knows, so they enable "
+            "nothing: %s; known (case-sensitive): %s",
+            ", ".join(unknown),
+            ", ".join(KNOWN_BRIDGES),
+        )
+
+
+def _warn_unknown_external_backends_keys(config: GSRestConfig):
+    """external_backends and its backends accept unknown keys, so that a
+    config shared with a newer image still loads (web/config.py). Warn about
+    each one: it may be a newer image's key, or a misspelling that would
+    otherwise change nothing without a word."""
+    eb_config = config.external_backends
+    if eb_config is None:
+        return
+    unknown = [f"external_backends.{key}" for key in eb_config.model_extra or {}]
+    for group in ("networks", "delegated_conversions"):
+        for network, backend in getattr(eb_config, group).items():
+            unknown += [
+                f"external_backends.{group}.{network}.{key}"
+                for key in backend.model_extra or {}
+            ]
+    if unknown:
+        logger.warning(
+            "Ignoring config keys this version does not know: %s",
+            ", ".join(unknown),
+        )
+
+
 def _setup_external_backends_middleware(app: FastAPI, config: GSRestConfig):
     """Serve configured networks from external backends (config toggle).
 
     No-op unless `external_backends.enabled` is set with at least one
-    network — the app is then byte-identical to one without the feature.
-    The shared httpx client lives on app.state so teardown can close it.
+    network or delegated_conversions entry — the app is then byte-identical
+    to one without the feature. The shared httpx client lives on app.state
+    so teardown can close it.
     """
     eb_config = config.external_backends
-    if eb_config is None or not eb_config.enabled or not eb_config.networks:
+    if (
+        eb_config is None
+        or not eb_config.enabled
+        or not (eb_config.networks or eb_config.delegated_conversions)
+    ):
         return
-    client = httpx.AsyncClient(timeout=httpx.Timeout(eb_config.timeout_s))
+    client = make_backend_client(eb_config)
     app.state.external_backends_client = client
     roles_config, gated = _currency_role_gate(config)
     app.add_middleware(
@@ -1139,7 +1310,7 @@ def _setup_external_backends_middleware(app: FastAPI, config: GSRestConfig):
     # startup log rather than by re-reading the config.
     logger.info(
         "External backends enabled for networks: %s (fan-out: %s; caller identity: %s)",
-        ", ".join(sorted(eb_config.networks)),
+        ", ".join(sorted(eb_config.networks)) or "none",
         f"skipped for currencies without a {roles_config.currency_role_prefix}* role"
         if gated
         else "not role-gated, every caller fans out",
@@ -1147,13 +1318,29 @@ def _setup_external_backends_middleware(app: FastAPI, config: GSRestConfig):
         if eb_config.consumer_header
         else "NOT relayed, so the backend paces every caller as one",
     )
+    if eb_config.delegated_conversions:
+        logger.info(
+            "External backends pair the bridges in conversions on: %s",
+            ", ".join(sorted(eb_config.delegated_conversions)),
+        )
+        if not set(DELEGATED_BRIDGES) & set(config.included_bridges):
+            logger.warning(
+                "delegated_conversions pairs nothing: included_bridges names "
+                "none of %s, so no half bridge is found to pair",
+                ", ".join(DELEGATED_BRIDGES),
+            )
 
 
 # Response headers the dashboard reads, named because the "*" wildcard does not
 # cover a request with credentials: which external backends are missing from
 # a merged answer, and when to retry a proxied request (a 429, or a 503 for a
 # backend that is down).
-EXPOSED_HEADERS = ["*", DECLINED_HEADER, RETRY_AFTER_HEADER, SERVED_BY_HEADER]
+EXPOSED_HEADERS = [
+    "*",
+    DECLINED_HEADER,
+    RETRY_AFTER_HEADER,
+    SERVED_BY_HEADER,
+]
 
 
 def _setup_cors_middleware(app: FastAPI, config: GSRestConfig):
@@ -1263,7 +1450,20 @@ def create_app(
     default_environment = config.environment or gslib_config.default_environment
     config.slack_info_hook = slack_info_hook
 
-    setup_logging(logger, slack_exception_hook, default_environment, config.logging)
+    # Redis for coordinating the workers' Slack messages when the logging
+    # config names none: the app's own, as the features that use it see it.
+    fallback_redis_url = None
+    if config.file_store and config.file_store.enabled:
+        fallback_redis_url = config.file_store.redis_url or "redis://localhost"
+    elif config.tag_access_logger and config.tag_access_logger.enabled:
+        fallback_redis_url = config.tag_access_logger.redis_url or "redis://localhost"
+    setup_logging(
+        logger,
+        slack_exception_hook,
+        default_environment,
+        config.logging,
+        fallback_redis_url=fallback_redis_url,
+    )
     for error in gslib_config_errors:
         logger.warning("Ignoring invalid gslib config setting: %s", error)
     log_slack_notification_status(
@@ -1286,6 +1486,8 @@ def create_app(
 
     app.state.config = config
 
+    _warn_unknown_included_bridges(config)
+    _warn_unknown_external_backends_keys(config)
     # External chain-data backends: added BEFORE the CORS middleware so it
     # ends up INSIDE it (Starlette: last added = outermost) — short-circuited
     # proxy responses must still receive CORS headers.
@@ -1305,6 +1507,11 @@ def create_app(
 
     # Advertise deprecation on responses from routes marked deprecated=True.
     app.add_middleware(DeprecationHeaderMiddleware)
+
+    # One request id per request, taken from X-Request-Id or minted, echoed
+    # on the response and sent to the external backends
+    # (middleware/external_backends.py).
+    app.add_middleware(RequestIdMiddleware)
 
     # Added last so it runs first: an oversized body must be refused before
     # any other middleware or FastAPI's own body parsing touches it.
@@ -1687,6 +1894,8 @@ def create_app_from_dict(config_dict: dict) -> FastAPI:
 
     app.state.config = config
 
+    _warn_unknown_included_bridges(config)
+    _warn_unknown_external_backends_keys(config)
     _setup_external_backends_middleware(app, config)
     # wired here too: the backends middleware skips fetching what the gate is
     # about to delete, so an app with the skip and no gate would filter rows
@@ -1694,6 +1903,7 @@ def create_app_from_dict(config_dict: dict) -> FastAPI:
     _setup_currency_roles_middleware(app, config)
     _setup_cors_middleware(app, config)
     app.add_middleware(PluginMiddleware)
+    app.add_middleware(RequestIdMiddleware)
     app.add_middleware(
         RequestBodySizeLimitMiddleware,
         max_body_bytes=config.max_request_body_bytes,

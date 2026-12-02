@@ -56,6 +56,7 @@ def tx_of(part):
     return {
         "tx_hash": unhex(FIXTURE[part]["tx_hash"]),
         "block_id": FIXTURE[part]["block_id"],
+        "from_address": bytes(20),  # every tx row names its sender
     }
 
 
@@ -185,6 +186,6 @@ async def test_conversions_link_placements_unless_turned_off():
             "eth", db, tx_of("placement"), cow_protocol_swaps=False
         )
 
-    assert on == ["LINKED"]
-    assert off == []
+    assert on.conversions == ("LINKED",)
+    assert off.conversions == ()
     linked.assert_awaited_once()

@@ -27,6 +27,7 @@ from graphsenselib.tagpack import (
 from graphsenselib.tagpack.concept_mapping import map_concepts_to_supported_concepts
 from graphsenselib.tagpack.constants import (
     is_known_network,
+    suggest_network_code,
     suggest_networks_from_currency,
 )
 from graphsenselib.tagpack.utils import (
@@ -242,6 +243,10 @@ def get_last_commit_times(repo_path, tagpack_files) -> dict:
         # record, %ct is the committer timestamp; --name-only lists the
         # paths each (non-merge) commit touched. --no-renames keeps both
         # sides of a rename visible regardless of the user's git config.
+        # It also keeps this walk tree-only: in a partial clone (`tagpack-tool
+        # sync --clone-filter blob:none`) old file contents are not local,
+        # and rename detection, --stat or -p would fetch them from the remote,
+        # one by one. Keep --no-renames and add no diff output here.
         raw = repo.git(c="core.quotePath=false").log(
             "--no-renames", "--name-only", "--pretty=format:%x00%ct"
         )
@@ -257,6 +262,22 @@ def get_last_commit_times(repo_path, tagpack_files) -> dict:
                 if not remaining:
                     break
     return result
+
+
+def exit_if_repo_modified(repo_path) -> None:
+    """Stop (exit 0) when the local git copy at `repo_path` has modifications.
+
+    Callers handling many files of one repo run this once up front and pass
+    `strict_check=False` to `get_uri_for_tagpack`: `is_dirty()` diffs the
+    whole working tree, so checking per file cost hours on large tagpack
+    repos (1,961 files x two `git diff`s).
+    """
+    with Repo(repo_path) as repo:
+        if repo.is_dirty():
+            msg = f"Local modifications in {repo.common_dir} detected, please "
+            msg += "push first."
+            logger.info(msg)
+            sys.exit(0)
 
 
 def get_uri_for_tagpack(
@@ -277,8 +298,9 @@ def get_uri_for_tagpack(
     If no_git is set, return tagpack file string. For the relative path,
     try to split at '/packs/', or as fallback return the absolute path.
 
-    Local git copy will be checked for modifications by default.
-    Toggle strict_check param to change this.
+    With strict_check the local git copy is checked for modifications (a
+    full `git diff`); for many files of one repo call
+    `exit_if_repo_modified` once instead and pass strict_check=False.
 
     If path does not contain any git information, the original path
     is returned.
@@ -299,13 +321,10 @@ def get_uri_for_tagpack(
         date_last_mod = datetime.fromtimestamp(os.path.getmtime(tagpack_file))
         return tagpack_file, rel_path, default_prefix, date_last_mod
 
-    with Repo(repo_path) as repo:
-        if strict_check and repo.is_dirty():
-            msg = f"Local modifications in {repo.common_dir} detected, please "
-            msg += "push first."
-            logger.info(msg)
-            sys.exit(0)
+    if strict_check:
+        exit_if_repo_modified(repo_path)
 
+    with Repo(repo_path) as repo:
         # Most recent commit touching the file. Use a precomputed map when
         # available, otherwise ask git for just the newest commit.
         if commit_times is not None:
@@ -966,8 +985,11 @@ class TagPack(object):
         self._duplicates = duplicates
         return self._unique_tags
 
-    def validate(self):
-        """Validates a TagPack against its schema and used taxonomies"""
+    def validate(self, network_names="warn"):
+        """Validates a TagPack against its schema and used taxonomies.
+
+        ``network_names``: off, warn or error (raise) for tags whose network
+        is a full chain name ("Bitcoin") instead of a network code ("BTC")."""
         text_warnings: list = []
         # check if mandatory header fields are used by a TagPack
         for schema_field in self.schema.mandatory_header_fields:
@@ -1091,6 +1113,26 @@ class TagPack(object):
                 "token, not a chain (network defaults to the currency when "
                 f"unset). Set network explicitly, e.g. one of: {chains}."
             )
+
+        # A full chain name ("bitcoin") is stored as written, upper-cased, and
+        # cluster mapping only reads tags with a network code ("BTC").
+        aliased_networks = defaultdict(int)
+        for tag in ut:
+            network = str(tag.all_fields.get("network", ""))
+            if suggest_network_code(network):
+                aliased_networks[network] += 1
+
+        if network_names != "off":
+            for network, count in aliased_networks.items():
+                message = (
+                    f"{self._source_prefix()}{count} tag(s) have network "
+                    f"{network}, a chain name, not a network code. Use "
+                    f"{suggest_network_code(network)}: tags with a chain name "
+                    "never reach their address's cluster."
+                )
+                if network_names == "error":
+                    raise ValidationError(message)
+                logger.warning(message)
 
         address_counts = defaultdict(int)
         for tag in ut:

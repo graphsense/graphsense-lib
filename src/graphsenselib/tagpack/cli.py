@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 import time
+import traceback
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import Pool, cpu_count
 
@@ -14,7 +15,7 @@ import click
 import giturlparse as gup
 import pandas as pd
 import yaml
-from git import Repo
+from git import GitCommandError, Repo
 from tabulate import tabulate
 from yaml.parser import ParserError, ScannerError
 
@@ -29,6 +30,7 @@ from graphsenselib.tagpack.tagpack import (
     collect_tagpack_files,
     get_last_commit_times,
     get_repository,
+    exit_if_repo_modified,
     get_uri_for_tagpack,
 )
 from graphsenselib.tagpack.tagpack_schema import TagPackSchema, ValidationError
@@ -365,6 +367,17 @@ def config(ctx, verbose):
         "folder inside the system temp directory."
     ),
 )
+@click.option(
+    "--clone-filter",
+    default=None,
+    metavar="FILTER",
+    help=(
+        "git partial-clone filter for new clones, e.g. 'blob:none': old "
+        "file versions are not downloaded, only the checked-out ones "
+        "(lastmod stays exact). Later fetches keep the filter. An existing "
+        "full clone in the repo cache is kept; delete it once to shrink it."
+    ),
+)
 def sync(
     repos,
     force,
@@ -380,6 +393,7 @@ def sync(
     no_lock,
     no_file_lock,
     repo_cache_dir,
+    clone_filter,
 ):
     """syncs the tagstore with a list of git repos."""
     url = override_postgres_url(url)
@@ -415,6 +429,7 @@ def sync(
                 no_validation=no_validation,
                 dont_update_quality_metrics=dont_update_quality_metrics,
                 repo_cache_dir=repo_cache_dir,
+                clone_filter=clone_filter,
             )
     except LockAcquisitionError as e:
         logger.warning(str(e))
@@ -444,19 +459,40 @@ def _repo_workdir(cache_dir, repo_url):
     return cache_dir / f"{slug}-{digest}"
 
 
-def _sync_repo(repo_url, branch, workdir):
+def _partial_clone_filter(repo):
+    """The partial-clone filter git recorded for origin, or None."""
+    try:
+        return repo.git.config("--get", "remote.origin.partialclonefilter") or None
+    except GitCommandError:  # not set: a full clone
+        return None
+
+
+def _sync_repo(repo_url, branch, workdir, clone_filter=None):
     """Clone `repo_url` into `workdir`, or fetch and hard-reset an existing
     checkout. The returned repo's working tree matches the remote exactly,
     so the result is equivalent to a fresh clone.
 
     Any unusable cache (missing, corrupt, wrong remote, failed fetch) is
     discarded and re-cloned, so a stale cache can never change the result.
+
+    `clone_filter` (e.g. ``blob:none``) makes a new clone partial: git skips
+    the contents of old file versions and records the filter in the repo
+    config, so later fetches stay partial and checkout/reset download only
+    what they write. A cached clone with another (or no) filter is kept, not
+    re-cloned: re-cloning a large repo costs far more than it saves.
     """
     repo = None
     if workdir.exists():
         try:
             cached = Repo(workdir)
             if repo_url in list(cached.remotes.origin.urls):
+                cached_filter = _partial_clone_filter(cached)
+                if (clone_filter or None) != cached_filter:
+                    logger.info(
+                        f"Repo cache at {workdir} has clone filter "
+                        f"{cached_filter or 'none'}, not {clone_filter or 'none'}; "
+                        "keeping it (delete it to re-clone with the new filter)."
+                    )
                 with _timed_phase("Fetching"):
                     cached.remotes.origin.fetch(prune=True, tags=True)
                 repo = cached
@@ -469,8 +505,9 @@ def _sync_repo(repo_url, branch, workdir):
         if workdir.exists():
             logger.info(f"Discarding repo cache at {workdir} and re-cloning.")
             shutil.rmtree(workdir, ignore_errors=True)
+        options = [f"--filter={clone_filter}"] if clone_filter else []
         with _timed_phase("Cloning"):
-            repo = Repo.clone_from(repo_url, workdir)
+            repo = Repo.clone_from(repo_url, workdir, multi_options=options)
 
     # Make the working tree authoritative for the requested ref, so a reused
     # checkout is indistinguishable from a fresh clone.
@@ -483,6 +520,14 @@ def _sync_repo(repo_url, branch, workdir):
     if f"origin/{target}" in {r.name for r in repo.remotes.origin.refs}:
         repo.git.reset("--hard", f"origin/{target}")
     repo.git.clean("-fdx")
+    # Refresh the index's stat data. A checkout written in the same second
+    # as its index (a fresh clone) has "racily clean" entries that git must
+    # re-read on every `git diff`; read-only commands never fix them, so a
+    # reused cache stayed slow for good (1-2 s per diff on a large repo).
+    try:
+        repo.git.update_index("-q", "--refresh")
+    except GitCommandError as e:
+        logger.warning(f"Refreshing the git index of {workdir} failed ({e}).")
     return repo
 
 
@@ -499,6 +544,7 @@ def _sync_impl(
     no_validation,
     dont_update_quality_metrics,
     repo_cache_dir,
+    clone_filter=None,
 ):
     if os.path.isfile(repos):
         sync_t0 = time.perf_counter()
@@ -540,7 +586,7 @@ def _sync_impl(
             path = str(workdir)
             logger.info(f"Syncing {repo_url}. Repo files in: {path}")
             with _timed_phase(f"Repo {repo_url}"):
-                _sync_repo(repo_url, branch, workdir)
+                _sync_repo(repo_url, branch, workdir, clone_filter)
 
                 with _timed_phase("Inserting actorpacks"):
                     click_ctx_actorpack.invoke(insert_actorpack_cli, path=path, url=url)
@@ -574,9 +620,6 @@ def _sync_impl(
 
         with _timed_phase("Removing duplicates"):
             click_ctx_tagstore.invoke(remove_duplicates, url=url)
-
-        with _timed_phase("Refreshing db views"):
-            click_ctx_tagstore.invoke(refresh_views, url=url)
 
         if not dont_update_quality_metrics:
             with _timed_phase("Calc Quality metrics"):
@@ -636,6 +679,11 @@ def _sync_impl(
                 )
                 effective_run_env = auto_rerun_cluster_mapping_with_env
 
+        # The views are refreshed once, after the last step that changes what
+        # they read. Neither the quality metrics, the staleness check nor the
+        # cluster mapping reads them (the mapping reads the `address` table),
+        # so a refresh before the mapping would only be redone after it; on a
+        # large tagstore each refresh takes about half an hour.
         if effective_run_env or effective_rerun_env:
             with _timed_phase("Import cluster mappings"):
                 click_ctx_tagpacktool_tagstore.invoke(
@@ -646,6 +694,9 @@ def _sync_impl(
                 )
 
             with _timed_phase("Refreshing db views (post-cluster-mapping)"):
+                click_ctx_tagstore.invoke(refresh_views, url=url)
+        else:
+            with _timed_phase("Refreshing db views"):
                 click_ctx_tagstore.invoke(refresh_views, url=url)
 
         logger.info(
@@ -658,6 +709,7 @@ def _sync_impl(
 
 
 ADDRESS_VALIDATION_MODES = ("off", "warn", "error")
+NETWORK_NAMES_MODES = ("off", "warn", "error")
 
 
 def _validate_tagpack_file(
@@ -668,6 +720,7 @@ def _validate_tagpack_file(
     address_validation,
     use_pyyaml,
     with_hints=False,
+    network_names="warn",
 ) -> tuple:
     """Load and validate one tagpack file; returns the actors it references
     and its invalid addresses (``AddressFinding``s, hinted if ``with_hints``).
@@ -677,7 +730,7 @@ def _validate_tagpack_file(
         tagpack_file, tagpack_file, schema, taxonomies, headerfile_dir, use_pyyaml
     )
     logger.info(f"Validating {tagpack_file}")
-    tagpack.validate()
+    tagpack.validate(network_names=network_names)
     findings = []
     if address_validation != "off":
         findings = tagpack.verify_addresses(with_hints=with_hints)
@@ -724,10 +777,13 @@ def validate_tagpack(
     use_pyyaml=False,
     jobs=1,
     invalid_addresses_report=None,
+    network_names="warn",
 ):
     """``address_validation``: off, warn (log invalid addresses) or error
     (a pack with invalid addresses fails). ``invalid_addresses_report``: path
-    of a TSV file listing every invalid address with a hint."""
+    of a TSV file listing every invalid address with a hint. ``network_names``:
+    off, warn or error (the pack fails) for chain names used as network
+    ("Bitcoin" instead of "BTC")."""
     t0 = time.time()
     if jobs < 1:
         jobs = os.cpu_count() or 1
@@ -841,6 +897,7 @@ def validate_tagpack(
                     address_validation,
                     use_pyyaml,
                     with_hints,
+                    network_names,
                 )
                 addr_ok = addresses_ok(tagpack_file, findings)
                 if (not check or check_actors(tagpack_file, actors)) and addr_ok:
@@ -861,6 +918,7 @@ def validate_tagpack(
                 address_validation,
                 use_pyyaml,
                 with_hints,
+                network_names,
             ),
         ) as pool:
             results = pool.map(_validate_tagpack_file_in_worker, work, chunksize=1)
@@ -1078,6 +1136,10 @@ def insert_tagpack(
 
     # resolve backlinks to remote repository and relative paths
     scheck, nogit = not no_strict_check, no_git
+    # One modification check for the whole repo, not one per file: each is a
+    # full `git diff` (see exit_if_repo_modified).
+    if scheck and not nogit:
+        exit_if_repo_modified(base_url)
     # Resolve every file's last-commit time in a single history walk rather
     # than one `git log` per file (see get_last_commit_times).
     commit_times = (
@@ -1090,7 +1152,7 @@ def insert_tagpack(
     prepared_packs = [
         (m, h, n[0], n[1], n[2], n[3], False)
         for m, h, n in [
-            (a, h, get_uri_for_tagpack(base_url, a, scheck, nogit, commit_times))
+            (a, h, get_uri_for_tagpack(base_url, a, False, nogit, commit_times))
             for h, fs in tagpack_files.items()
             for a in fs
         ]
@@ -1213,6 +1275,15 @@ def tagpack():
     "fails). Unsupported networks are only counted.",
 )
 @click.option(
+    "--network-names",
+    type=click.Choice(NETWORK_NAMES_MODES),
+    default="warn",
+    show_default=True,
+    help="Tags whose network is a chain name ('Bitcoin', 'Ethereum') instead "
+    "of a network code ('BTC', 'ETH'); such tags never reach their cluster: "
+    "off, warn, or error (the pack fails).",
+)
+@click.option(
     "--no-address-validation",
     is_flag=True,
     help="Same as --address-validation off (deprecated).",
@@ -1268,6 +1339,7 @@ def validate_tagpack_cli(
     actorpack_path,
     use_pyyaml,
     jobs,
+    network_names,
 ):
     """validate TagPacks"""
     config = _load_config(ctx.obj.get("config"))
@@ -1283,6 +1355,7 @@ def validate_tagpack_cli(
         use_pyyaml,
         jobs,
         invalid_addresses_report,
+        network_names,
     )
 
 
@@ -1513,6 +1586,10 @@ def insert_actorpacks(
     # resolve backlinks to remote repository and relative paths
     # For the URI we use the same logic for ActorPacks than for TagPacks
     scheck, nogit = not no_strict_check, no_git
+    # One modification check for the whole repo, not one per file: each is a
+    # full `git diff` (see exit_if_repo_modified).
+    if scheck and not nogit:
+        exit_if_repo_modified(base_url)
     # Resolve every file's last-commit time in a single history walk rather
     # than one `git log` per file (see get_last_commit_times).
     commit_times = (
@@ -1525,7 +1602,7 @@ def insert_actorpacks(
     prepared_packs = [
         (m, h, n[0], n[1], n[2])
         for m, h, n in [
-            (a, h, get_uri_for_tagpack(base_url, a, scheck, nogit, commit_times))
+            (a, h, get_uri_for_tagpack(base_url, a, False, nogit, commit_times))
             for h, fs in actorpack_files.items()
             for a in fs
         ]
@@ -1935,15 +2012,39 @@ def check_cluster_mapping_staleness(
     return overall, per_network
 
 
-def insert_cluster_mapping_wp(network, ks_mapping, args, batch, fresh):
+# A cluster-mapping batch is tried this often before the sync fails; the
+# inserts are upserts, so a repeated batch writes the same rows again.
+CLUSTER_MAPPING_BATCH_ATTEMPTS = 2
+CLUSTER_MAPPING_RETRY_DELAY_S = 10
+
+
+class ClusterMappingBatchError(RuntimeError):
+    """A cluster-mapping batch failed in a pool worker, as plain text.
+
+    The worker's original exception can hold driver objects (Cassandra
+    connections with locks) that do not pickle. The pool then cannot send it
+    back and the parent only sees ``MaybeEncodingError: ... cannot pickle
+    '_thread.RLock' object`` (nightly sync 2026-11-24), without the cause.
+    This one carries the original type, message and traceback as a string.
+    """
+
+
+def _insert_cluster_mapping_batch(network, ks_mapping, args, batch, fresh):
     tagstore = TagStore(args.url, args.schema)
-    gs = GraphSense(
-        args.db_nodes,
-        ks_mapping,
-        username=args.cassandra_username,
-        password=args.cassandra_password,
-    )
-    if gs.keyspace_for_network_exists(network):
+    gs = None
+    try:
+        gs = GraphSense(
+            args.db_nodes,
+            ks_mapping,
+            username=args.cassandra_username,
+            password=args.cassandra_password,
+        )
+        if not gs.keyspace_for_network_exists(network):
+            logger.error(
+                "At least one of the configured keyspaces"
+                f" for network {network} does not exist."
+            )
+            return (network, 0)
         clusters = gs.get_address_clusters(batch, network, fresh=False)
         clusters["network"] = network
         tagstore.insert_cluster_mappings(clusters, fresh=False)
@@ -1955,13 +2056,46 @@ def insert_cluster_mapping_wp(network, ks_mapping, args, batch, fresh):
             fresh_clusters = gs.get_address_clusters(batch, network, fresh=True)
             fresh_clusters["network"] = network
             tagstore.insert_cluster_mappings(fresh_clusters, fresh=True)
-    else:
-        clusters = []
-        logger.error(
-            "At least one of the configured keyspaces"
-            f" for network {network} does not exist."
+        return (network, len(clusters))
+    finally:
+        # Shut the Cassandra session down here, not at process exit: a
+        # worker that ended with requests in flight logged "cannot schedule
+        # new futures after shutdown" for each of its driver retries.
+        closers = (
+            getattr(gs, "close", None),
+            getattr(getattr(tagstore, "conn", None), "close", None),
         )
-    return (network, len(clusters))
+        for close in closers:
+            if close is None:
+                continue
+            try:
+                close()
+            except Exception as e:
+                logger.warning(f"Closing a cluster-mapping connection failed: {e!r}")
+
+
+def insert_cluster_mapping_wp(network, ks_mapping, args, batch, fresh):
+    """Map one batch of addresses (pool worker); retried once on any error."""
+    failure = None
+    for attempt in range(1, CLUSTER_MAPPING_BATCH_ATTEMPTS + 1):
+        try:
+            return _insert_cluster_mapping_batch(
+                network, ks_mapping, args, batch, fresh
+            )
+        except Exception as e:
+            failure = (type(e).__qualname__, str(e)[:2000], traceback.format_exc())
+            logger.warning(
+                f"Cluster mapping of a batch of {len(batch)} {network} addresses "
+                f"failed (attempt {attempt}/{CLUSTER_MAPPING_BATCH_ATTEMPTS}): "
+                f"{failure[0]}: {failure[1][:300]}"
+            )
+            if attempt < CLUSTER_MAPPING_BATCH_ATTEMPTS:
+                time.sleep(CLUSTER_MAPPING_RETRY_DELAY_S * attempt)
+    name, msg, tb = failure
+    raise ClusterMappingBatchError(
+        f"cluster mapping of a batch of {len(batch)} {network} addresses failed "
+        f"{CLUSTER_MAPPING_BATCH_ATTEMPTS} times: {name}: {msg}\n{tb}"
+    )
 
 
 def load_ks_mapping(args):

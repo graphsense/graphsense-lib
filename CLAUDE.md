@@ -45,6 +45,13 @@ Traps, each of which has already bitten once:
   hook repo (`astral-sh/ruff-pre-commit`, `uv-pre-commit`) is a second version
   nothing bumps — it had the hook on ruff 0.15 while CI linted with 0.17. Do not
   switch them back.
+- **Secret scan: gitleaks, in the hook (staged diff) and in CI (`secret_scan.yml`,
+  whole history).** Both use `--redact`. The hook is the pinned upstream repo,
+  which pre-commit builds itself, so no local install is needed; CI downloads the
+  same version with a checksum. Bump the two together. A false positive goes into
+  `.gitleaks.toml` when it is a class of public data (chain fixtures, `0x`
+  addresses), or into `.gitleaksignore` by fingerprint when it is a single line.
+  Never allowlist a real secret: rotate it first.
 - **uv has a floor: `[tool.uv] required-version = ">=0.13"`** in `pyproject.toml`.
   The uv-lock hook runs whatever uv is installed, so an older one errors out
   instead of quietly rewriting `uv.lock`. Raise the floor together with the
@@ -74,6 +81,16 @@ from the request model's `api_model_config(EXAMPLE)`, which
 `_add_request_body_examples_for_generated_clients` (`web/app.py`) hands to
 `templates/api_doc_example.mustache`. Without a model example, a body snippet
 sends `Model()` and fails. Example data must be real on-chain data.
+
+## REST API: HTTP 501 means "not supported", never "no data"
+
+Decided 2026-10-29. A 501 means only "this route or feature is not supported for
+this network or deployment". Never return 501 for missing, unresolved or
+temporarily unavailable data: use 404 with a `code`, a 200 with partial or marked
+rows, or 503 with `Retry-After`. Today the external backend adapter still uses 501
+for unresolvable items and cache misses, and gs-rest (`tolerate_501`), the MCP
+tools and the dashboard read 501 as "no data". Migration order: consumers first,
+then the adapter, then remove `tolerate_501`.
 
 ## Sync daemon: stopping must release locks
 
@@ -112,7 +129,7 @@ Spark side needs to change too, flag it; a delta-only change that Spark can't
 reproduce is a divergence bug waiting to surface at the next full re-run.
 
 `spark/` keeps its own toolchain (sbt, scalafmt/scalafix, `spark/CHANGELOG.md`)
-and its own release track (`spark-vX.Y.Z` tags — see VERSIONING.md); the Python
+and its own release track (`spark-vYY.MM.P` tags — see VERSIONING.md); the Python
 formatting hooks deliberately skip that tree. Build and test it with the
 `spark-*` Makefile targets, or `cd spark && sbt test`.
 

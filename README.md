@@ -441,7 +441,7 @@ graphsense-cli ingest from-node \
 Run the raw → transformed "full transform" by driving the Scala Spark
 transformation job via `spark-submit`. That job lives in this repository under
 [`spark/`](spark/README.md) (formerly the standalone `graphsense-spark` repo) and
-is released on its own `spark-vX.Y.Z` tag track — see [VERSIONING.md](VERSIONING.md).
+is released on its own `spark-vYY.MM.P` tag track — see [VERSIONING.md](VERSIONING.md).
 The release jar is downloaded from a public GitHub Release asset (token-free) and
 cached under `<cache_directory>/spark-jars`. The command creates a fresh dated
 transformed keyspace, resolves Spark properties from a `spark_config` profile, and
@@ -571,6 +571,19 @@ graphsense-cli delta-update patch-exchange-rates \
     --end-block 200000
 ```
 
+#### Rebuilding a raw keyspace (UTXO)
+
+A transformed keyspace refers to raw transactions by `tx_id`, which is not
+part of the chain: ingest assigns it in order (block, then position in the
+block), continuing from the last id in the raw keyspace
+(`get_latest_tx_id_before_block`). An ingest that saw a different set of
+transactions, e.g. one with a gap or a block written twice, assigns
+different ids from that point on. So a rebuilt raw keyspace must reproduce
+the `tx_id`s the transformed keyspace expects, or the transformed keyspace
+must be rebuilt on it too. Same height is not enough: compare `tx_id`s at a
+few blocks in both keyspaces before switching. A mismatch gives wrong or
+missing transactions, not errors.
+
 ### Continuous Sync
 
 `sync run` replaces the per-network cron jobs (`ingest from-node`, then
@@ -637,9 +650,11 @@ environments:
 ```
 
 A network is only run by the daemon if it has an entry under
-`sync.networks`: without one, `sync run -c <net>` warns once and runs nothing
-until the entry appears (the config is re-read on change); with `--once` it
-exits 2. Entries without a daemon are harmless; `sync status` lists them as
+`sync.networks`: without one (or without a `sync` section), `sync run -c <net>`
+exits 2 at startup before running anything, so a typo in `-c` shows as a
+failing container instead of an idle one; `--once` runs the configured networks
+and then exits 2. If an entry disappears while the daemon runs (the config is
+re-read on change), it only warns once and keeps the other networks going. Entries without a daemon are harmless; `sync status` lists them as
 "no daemon", which makes it safe to prepare the config for every network
 while the cron jobs still run (older versions only warn about the keys they
 do not know).

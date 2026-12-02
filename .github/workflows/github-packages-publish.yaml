@@ -61,7 +61,7 @@ jobs:
       # in-container `git describe` would see "deleted" tracked files and
       # emit a dirty/dev0 version even for clean release tags.
       - name: Install uv
-        uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Compute setuptools_scm version
         id: scm
@@ -74,7 +74,7 @@ jobs:
       # https://github.com/sigstore/cosign-installer
       - name: Install cosign
         if: github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: 'v2.2.2'
 
@@ -89,7 +89,7 @@ jobs:
       # https://github.com/docker/login-action
       - name: Log into registry ${{ env.REGISTRY }}
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
@@ -192,6 +192,37 @@ jobs:
           cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache,mode=max
           build-args: |
             SETUPTOOLS_SCM_PRETEND_VERSION_FOR_GRAPHSENSE_LIB=${{ steps.scm.outputs.version }}
+
+      # Vulnerability scan of the image just pushed (Trivy). Report only: it
+      # never fails the build; the weekly trivy-scan.yml is the alarm. Only
+      # CRITICAL/HIGH with a fix available; accepted findings go into
+      # .trivyignore, each with a reason and a re-check date.
+      - name: Scan image (Trivy, report only)
+        if: ${{ github.event_name != 'pull_request' }}
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.build-and-push.outputs.digest }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          trivyignores: .trivyignore
+          exit-code: '0'
+          format: table
+          output: trivy-report.txt
+
+      - name: Scan report to the job summary
+        if: always() && (github.event_name != 'pull_request')
+        run: |
+          {
+            echo '### Trivy: CRITICAL/HIGH vulnerabilities with a fix available'
+            echo '```'
+            cat trivy-report.txt 2>/dev/null || echo "(no report: the scan step failed or was skipped, see its log)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat trivy-report.txt 2>/dev/null || true   # also in the job log
 
       # Sign the resulting Docker image digest except on PRs.
       # This will only write to the public Rekor transparency log when the Docker

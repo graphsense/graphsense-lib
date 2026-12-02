@@ -18,9 +18,11 @@ def normalize_tag_address(address, network, context="insert"):
     The single source of truth for both the insert path and the duplicate
     check in TagPack validation; ``context`` only labels the log message.
     """
-    if network.upper() == "BCH" and address.lower().startswith("bitcoincash"):
+    if network.upper() == "BCH":
         from graphsenselib.utils.bch import checked_bch_address_to_legacy
 
+        # Every cashaddr spelling the REST lookups accept (prefix in either
+        # case, or none); a legacy address comes back unchanged.
         try:
             return checked_bch_address_to_legacy(address)
         except Exception as exc:
@@ -115,6 +117,10 @@ def get_secondlevel_domain(url: str) -> str:
 
 
 def get_github_repo_url(github_url):
+    """The GitHub repo URL (scheme, host, owner/repo) of a tagpack's uri, else
+    None. A tagpack without uri (NULL in the tagstore) has no repo."""
+    if not github_url:
+        return None
     if not github_url.startswith("http"):
         github_url = f"http://{github_url}"
     purl = urlparse(github_url)

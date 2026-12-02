@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hashlib
 import logging
 import re
@@ -74,7 +75,7 @@ from graphsenselib.errors import (
     TransactionNotFoundException,
     nodeNotFoundException,
 )
-from graphsenselib.utils.rest_utils import is_eth_like
+from graphsenselib.utils.rest_utils import is_eth_like, parse_asset_list
 from graphsenselib.utils.account import get_block_from_tx_id
 
 
@@ -149,6 +150,14 @@ SEARCH_PAGE_SIZE = 100
 MAX_HEX_STRING_LENGTH = 64
 FETCH_SIZE_MIN = 100
 HEX_ALPHABET = "0123456789ABCDEF"
+
+# TODO(remove after 2026-12-31): the deprecated `Address.status` field.
+# Always "clean" since the per-address `dirty_addresses` lookup was dropped
+# (it could only say "dirty" on delta updater v1 keyspaces). It is still sent
+# because the dashboard's generated decoder requires it; drop the field, the
+# model attribute and this constant once a dashboard that no longer reads it
+# is deployed everywhere.
+DEPRECATED_ADDRESS_STATUS = "clean"
 
 # Bound on concurrent per-row trace/log/timestamp lookups in
 # normalize_address_transactions — turns up to `pagesize` sequential round-trips
@@ -1079,6 +1088,25 @@ class Cassandra:
         result = self.session.execute(q, params, paging_state=paging_state)
         return result
 
+    def _statement_slot(self):
+        """Process-wide cap on statements in flight (max_concurrent_statements).
+
+        The driver keeps one connection per host per process. When requests
+        put tens of thousands of statements on it at once, it reports the
+        connection as overloaded, heartbeats time out, and the driver marks
+        every host down: then every request of the process fails with
+        NoHostAvailable, not only the heavy ones (prod 2026-11-23). Waiting
+        for a slot here queues the excess in the process instead. The
+        semaphore is created lazily so it binds to the serving event loop.
+        """
+        limit = getattr(self.tconfig, "max_concurrent_statements", 0) or 0
+        if limit <= 0:
+            return contextlib.nullcontext()
+        sem = getattr(self, "_statement_sem", None)
+        if sem is None:
+            sem = self._statement_sem = asyncio.Semaphore(limit)
+        return sem
+
     async def execute_async(
         self,
         currency,
@@ -1090,14 +1118,15 @@ class Cassandra:
         autopaging=False,
     ):
         try:
-            result = await self.execute_async_lowlevel(
-                currency,
-                keyspace_type,
-                query,
-                params=params,
-                paging_state=paging_state,
-                fetch_size=fetch_size,
-            )
+            async with self._statement_slot():
+                result = await self.execute_async_lowlevel(
+                    currency,
+                    keyspace_type,
+                    query,
+                    params=params,
+                    paging_state=paging_state,
+                    fetch_size=fetch_size,
+                )
         except ProtocolException as e:
             if "Invalid value for the paging state" not in str(e):
                 raise e
@@ -2286,8 +2315,9 @@ class Cassandra:
             first_value = "output_value"
             second_value = "input_value"
 
-        if token_currency is not None:
-            include_assets = [token_currency.upper()]
+        requested_assets = parse_asset_list(token_currency)
+        if requested_assets is not None:
+            include_assets = list(requested_assets)
         else:
             if is_eth_like(currency):
                 token_config = self.get_token_configuration(currency)
@@ -2531,6 +2561,10 @@ class Cassandra:
                 )
             )
 
+        # address -> cluster id, shared by every candidate batch of this
+        # request (UTXO cluster links): busy addresses recur in many txs.
+        cluster_id_cache = {}
+
         prefetch = self.tconfig.links_candidate_prefetch_enabled
         candidate_task = fetch_candidates(page, fetch_size)
         # The finally block guarantees an in-flight prefetch never
@@ -2573,17 +2607,18 @@ class Cassandra:
                 else:
                     first_tx_ids = [(row[tx_id], None) for row in results1_raw]
 
-                if token_currency is not None:
-                    # Token-filtered query: only the token's rows on the `second`
-                    # side are relevant. Fetching the native asset (or others) here
-                    # would (a) let non-token events leak into a token-filtered
+                if requested_assets is not None:
+                    # Asset-filtered query: only the requested assets' rows on the
+                    # `second` side are relevant (the native asset only if it was
+                    # requested). Fetching unrequested assets here would
+                    # (a) let non-token events leak into a token-filtered
                     # result — e.g. the native contract-call trace when `neighbor`
                     # is the token contract, which passes the address-only filter
                     # below but is not a token transfer — and (b) multiply the
                     # per-page fan-out against a possibly huge `second` partition.
                     # It never drops a genuine token link: a real token transfer
                     # id -> neighbor still produces a token row on the second side.
-                    assets = [token_currency.upper()]
+                    assets = list(requested_assets)
                 else:
                     assets = set([currency.upper()])
                     if is_eth_like(currency):
@@ -2705,38 +2740,9 @@ class Cassandra:
                             and has_address_in_ios(neighbor, r["outputs"])
                         ]
                     else:
-
-                        def get_address_from_io(x):
-                            address_wrapped = x.address
-                            if address_wrapped is None:
-                                return None
-                            assert len(address_wrapped) == 1
-                            return address_wrapped[0]
-
-                        async def cluster_ids_of(ios):
-                            addresses_io = [get_address_from_io(x) for x in ios]
-                            addresses_io = [a for a in addresses_io if a is not None]
-                            # resolve the io addresses' cluster ids concurrently
-                            return set(
-                                await asyncio.gather(
-                                    *[
-                                        self.get_address_entity_id(currency, a)
-                                        for a in addresses_io
-                                    ]
-                                )
-                            )
-
-                        async def cluster_row_matches(r):
-                            in_ids, out_ids = await asyncio.gather(
-                                cluster_ids_of(r["inputs"]),
-                                cluster_ids_of(r["outputs"]),
-                            )
-                            return id in in_ids and neighbor in out_ids
-
-                        keep = await asyncio.gather(
-                            *[cluster_row_matches(r) for r in results2]
+                        results2 = await self._filter_links_rows_by_cluster(
+                            currency, results2, id, neighbor, cluster_id_cache
                         )
-                        results2 = [r for r, k in zip(results2, keep) if k]
 
                 final_results.extend(results2)
 
@@ -2807,6 +2813,60 @@ class Cassandra:
         self.logger.debug(f"final_results len {len(final_results)}")
 
         return final_results, str(page) if page is not None else None
+
+    async def _filter_links_rows_by_cluster(
+        self, currency, rows, id, neighbor, cluster_id_cache
+    ):
+        """Keep the UTXO txs with cluster `id` among the inputs and cluster
+        `neighbor` among the outputs (raw io membership, see list_links).
+
+        Every io address needs its cluster id (two point reads each). A
+        candidate batch grows to links_adaptive_fetch_size_cap txs with up to
+        hundreds of ios each; resolving them all with one unbounded gather put
+        tens of thousands of statements in flight per request, and a handful of
+        parallel requests between large clusters overloaded the driver's
+        connections until every node was marked down (prod outage 2026-11-23).
+        So: each distinct address once per request (`cluster_id_cache`, shared
+        by the request's batches), at most MAX_ROW_LOOKUP_CONCURRENCY at a time.
+        """
+
+        def addresses_of(ios):
+            out = []
+            for x in ios or ():
+                if x.address is None:
+                    continue
+                assert len(x.address) == 1
+                out.append(x.address[0])
+            return out
+
+        missing = list(
+            dict.fromkeys(
+                a
+                for r in rows
+                for a in addresses_of(r["inputs"]) + addresses_of(r["outputs"])
+                if a not in cluster_id_cache
+            )
+        )
+        if missing:
+            sem = asyncio.Semaphore(MAX_ROW_LOOKUP_CONCURRENCY)
+
+            async def resolve(address):
+                async with sem:
+                    return await self.get_address_entity_id(currency, address)
+
+            for address, cluster_id in zip(
+                missing, await asyncio.gather(*[resolve(a) for a in missing])
+            ):
+                cluster_id_cache[address] = cluster_id
+
+        def matches(r):
+            in_ids = {cluster_id_cache[a] for a in addresses_of(r["inputs"])}
+            if id not in in_ids:
+                return False
+            out_ids = {cluster_id_cache[a] for a in addresses_of(r["outputs"])}
+            return neighbor in out_ids
+
+        return [r for r in rows if matches(r)]
 
     async def _list_matching_addresses_short_prefix_and_postfix_eth(
         self, currency: str, prefix: str, postfix: str, limit: int
@@ -4097,14 +4157,7 @@ class Cassandra:
 
         summaries_task = _tx_summaries()
 
-        has_address = "address" in row
-        if has_address:
-            dirty_task = self.is_address_dirty(currency, row["address"])
-            results = await asyncio.gather(balance_task, summaries_task, dirty_task)
-            summaries, is_dirty = results[1], results[2]
-        else:
-            results = await asyncio.gather(balance_task, summaries_task)
-            summaries = results[1]
+        _, summaries = await asyncio.gather(balance_task, summaries_task)
 
         tx1 = summaries.get(row["first_tx_id"])
         tx2 = summaries.get(row["last_tx_id"])
@@ -4122,8 +4175,8 @@ class Cassandra:
             tx_hash=tx2["tx_hash"], timestamp=tx2["timestamp"], height=tx2["block_id"]
         )
 
-        if has_address:
-            row["status"] = "dirty" if is_dirty else "clean"
+        if "address" in row:
+            row["status"] = DEPRECATED_ADDRESS_STATUS
 
         return row
 
@@ -4149,17 +4202,16 @@ class Cassandra:
             return row
 
         balance_task = self.add_balance(currency, row)
-        dirty_task = self.is_address_dirty(currency, row["address"])
 
         # first_tx_id == -1 is the sentinel for "address has no transactions of
         # its own" (e.g. an account address that only paid a failed-tx gas fee, or
         # a coinbase/miner-reward-only address). Don't try to resolve it — that
         # would find nothing and trip the inconsistency guard below.
         if row["first_tx_id"] is None or row["first_tx_id"] == -1:
-            _, is_dirty = await asyncio.gather(balance_task, dirty_task)
+            await balance_task
             row["first_tx"] = None
             row["last_tx"] = None
-            row["status"] = "dirty" if is_dirty else "clean"
+            row["status"] = DEPRECATED_ADDRESS_STATUS
             return row
 
         tx_tasks = [
@@ -4167,8 +4219,7 @@ class Cassandra:
             for id in [row["first_tx_id"], row["last_tx_id"]]
         ]
 
-        results = await asyncio.gather(balance_task, *tx_tasks, dirty_task)
-        tx1, tx2, is_dirty = results[1], results[2], results[3]
+        _, tx1, tx2 = await asyncio.gather(balance_task, *tx_tasks)
 
         if not tx1 or not tx2:
             raise DBInconsistencyException(
@@ -4187,35 +4238,9 @@ class Cassandra:
             height=tx2["block_id"],
         )
 
-        row["status"] = "dirty" if is_dirty else "clean"
+        row["status"] = DEPRECATED_ADDRESS_STATUS
 
         return row
-
-    async def is_address_dirty(self, currency, address):
-        if not self.parameters[currency]["use_delta_updater_v1"]:
-            return False
-
-        prefix = self.scrub_prefix(currency, address)
-        if is_eth_like(currency):
-            prefix = prefix.upper()
-        prefix_length = self.get_prefix_lengths(currency)["address"]
-        query = (
-            "SELECT address FROM dirty_addresses "
-            "WHERE address_prefix = %s AND address = %s"
-        )
-        try:
-            result = await self.execute_async(
-                currency, "transformed", query, [prefix[:prefix_length], address]
-            )
-
-            result = one(result)
-            if result:
-                return True
-        except InvalidRequest as e:
-            if "dirty_addresses" not in str(e):
-                raise e
-
-        return False
 
     @eth
     async def add_balance(self, currency, row):
@@ -4941,7 +4966,8 @@ class Cassandra:
 
         is_outgoing = direction == "out" if direction is not None else None
 
-        if not token_currency:
+        requested_assets = parse_asset_list(token_currency)
+        if requested_assets is None:
             # Bound the per-token query fan-out to the tokens this address
             # actually used (direction-aware), instead of every supported token.
             token_config = self.get_token_configuration(currency)
@@ -4957,7 +4983,7 @@ class Cassandra:
                 include_assets = list(token_config.keys())
             include_assets.append(currency.upper())
         else:
-            include_assets = [token_currency.upper()]
+            include_assets = list(requested_assets)
 
         first_tx_id, upper_bound = await self.resolve_tx_id_range_by_block(
             currency, min_height, max_height

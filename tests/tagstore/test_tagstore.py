@@ -21,7 +21,10 @@ from graphsenselib.config.tagstore_config import (
     set_active_tagstore_config,
 )
 from graphsenselib.tagstore.db.queries import UserReportedAddressTag
-from graphsenselib.tagstore.db import TagAlreadyExistsException
+from graphsenselib.tagstore.db import (
+    TagAlreadyExistsException,
+    UnknownConceptsException,
+)
 from pathlib import Path
 
 
@@ -772,6 +775,44 @@ async def test_user_reported_tag_lowercases_hex_address(async_tagstore_db):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a",
+        "BITCOINCASH:QPM2QSZNHKS23Z7629MMS6S4CWEF74VCWVY22GDX6A",
+        "qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a",
+        " 1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu ",
+    ],
+)
+async def test_user_reported_bch_tag_stored_as_legacy(
+    db_setup, async_tagstore_db, spelling
+):
+    """Like the tagpack importer: a cashaddr is stored in legacy form (tag
+    and `address` row), which is what lookups and cluster mapping use."""
+    db = async_tagstore_db
+    legacy = "1BpEi6DfDAUFd7GtittLSdBeYJvcoaVggu"  # CashAddr spec example
+
+    await db.add_user_reported_tag(
+        UserReportedAddressTag(
+            address=spelling,
+            network="bch",
+            actor="binance",
+            label=f"bch report {spelling.strip()[:12]}",
+            description="user reported cashaddr",
+        )
+    )
+
+    tags = await db.get_tags_by_subjectid(
+        legacy, offset=None, page_size=None, groups=["public"]
+    )
+    assert {t.identifier for t in tags} == {legacy}
+    ts = TagStore(db_setup["db_connection_string"], "public")
+    bch = [a for a, net in ts.get_addresses(update_existing=False) if net == "BCH"]
+    assert bch.count(legacy) == 1
+    assert not [a for a in bch if "q" in a.lower()[:12]]  # no cashaddr spelling
+
+
+@pytest.mark.asyncio
 async def test_user_reported_tag_registers_address_for_cluster_mapping(
     db_setup, async_tagstore_db
 ):
@@ -804,3 +845,63 @@ async def test_user_reported_tag_registers_address_for_cluster_mapping(
     ts = TagStore(db_setup["db_connection_string"], "public")
     unmapped = list(ts.get_addresses(update_existing=False))
     assert unmapped.count((address, "BTC")) == 1
+
+
+@pytest.mark.asyncio
+async def test_user_reported_tag_with_concepts(async_tagstore_db):
+    """Concepts given with a report are added to the actor's concepts
+    (e.g. a wallet type chosen in the dashboard), also without an actor."""
+    db = async_tagstore_db
+    await db.add_user_reported_tag(
+        UserReportedAddressTag(
+            address="1UserReportedConceptsActor",
+            network="btc",
+            actor="binance",
+            label="binance hot wallet",
+            description="user reported",
+            concepts=["hot_wallet", "exchange", " hot_wallet "],
+        )
+    )
+    await db.add_user_reported_tag(
+        UserReportedAddressTag(
+            address="1UserReportedConceptsNoActor",
+            network="btc",
+            actor=None,
+            label="someone's cold storage",
+            description="user reported",
+            concepts=["cold_wallet"],
+        )
+    )
+
+    (with_actor,) = await db.get_tags_by_subjectid(
+        "1UserReportedConceptsActor", offset=None, page_size=None, groups=["public"]
+    )
+    assert sorted(with_actor.additional_concepts) == ["exchange", "hot_wallet"]
+    (no_actor,) = await db.get_tags_by_subjectid(
+        "1UserReportedConceptsNoActor", offset=None, page_size=None, groups=["public"]
+    )
+    assert no_actor.additional_concepts == ["cold_wallet"]
+
+
+@pytest.mark.asyncio
+async def test_user_reported_tag_unknown_concept_stores_nothing(async_tagstore_db):
+    db = async_tagstore_db
+    address = "1UserReportedUnknownConcept"
+    with pytest.raises(UnknownConceptsException) as exc_info:
+        await db.add_user_reported_tag(
+            UserReportedAddressTag(
+                address=address,
+                network="btc",
+                actor=None,
+                label="unknown concept",
+                description="user reported",
+                concepts=["hot_wallet", "no_such_concept"],
+            )
+        )
+    assert exc_info.value.unknown == ["no_such_concept"]
+    assert (
+        await db.get_tags_by_subjectid(
+            address, offset=None, page_size=None, groups=["public"]
+        )
+        == []
+    )

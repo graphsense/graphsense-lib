@@ -1,23 +1,41 @@
 import json
 import logging
+import re
+import time
 import uuid
 from datetime import timezone
 from enum import IntEnum
 from functools import wraps
 from json import JSONDecodeError
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, computed_field
-from sqlalchemy import BigInteger, String, asc, bindparam, desc, distinct, func
+from sqlalchemy import (
+    BigInteger,
+    String,
+    and_,
+    asc,
+    bindparam,
+    desc,
+    distinct,
+    func,
+    or_,
+    true,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import aliased, joinedload
 from sqlmodel import select, text
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from graphsenselib.config.tagstore_config import get_use_label_search_view
+from graphsenselib.tagpack.utils import normalize_tag_address
 from graphsenselib.utils.accountmodel import normalize_hex_identifier
+from graphsenselib.utils.rest_utils import (
+    alphanumeric_lower,
+    alphanumeric_lower_identifier,
+)
 from graphsenselib.utils.constants import (
     FRESH_CLUSTER_ID_OFFSET,
     is_fresh_cluster_id,
@@ -26,7 +44,7 @@ from graphsenselib.utils.constants import (
 )
 
 from .database import get_db_engine_async
-from .errors import TagAlreadyExistsException
+from .errors import TagAlreadyExistsException, UnknownConceptsException
 from .models import (
     Actor,
     Address,
@@ -34,6 +52,8 @@ from .models import (
     AddressClusterMappingV2,
     BestClusterTagView,
     BestClusterTagViewV2,
+    BestClusterTagWinnerView,
+    BestClusterTagWinnerViewV2,
     Concept,
     Confidence,
     Country,
@@ -287,6 +307,8 @@ class UserReportedAddressTag(BaseModel):
     label: str
     description: str
     user: Optional[str] = None
+    # extra concept ids (concept taxonomy), added to the actor's concepts
+    concepts: List[str] = []
 
 
 def _normalize_subject_id(subject_id: str) -> str:
@@ -388,6 +410,11 @@ def _cluster_models(fresh: bool):
     return (AddressClusterMapping, BestClusterTagView, TagCountByClusterView)
 
 
+def _winner_model(fresh: bool):
+    """The per-(cluster, ACL group) winner view of one clustering regime."""
+    return BestClusterTagWinnerViewV2 if fresh else BestClusterTagWinnerView
+
+
 def _cluster_relations_for(cluster_id):
     """Route a public cluster id to its relations: (trio..., raw id).
 
@@ -428,18 +455,42 @@ def _definer_tie_break():
     return (Tag.tagpack_id.collate("C"), Tag.id)
 
 
-def _get_best_cluster_tag_stmt(cluster_id: int, network: str, groups: List[str]):
+def _get_best_cluster_tag_stmt(
+    cluster_id: int, network: str, groups: List[str], use_winner_view: bool = False
+):
+    """The best cluster tag the caller's groups may see.
+
+    With ``use_winner_view`` it picks among the precomputed winners of the
+    caller's groups (at most one row per group); otherwise among every
+    candidate in best_cluster_tag, which for a cluster with millions of
+    definer tags means joining and sorting all of them on every request.
+    Both give the same tag: the order is total, so the best of the per-group
+    winners is the overall winner."""
+    fresh = is_fresh_cluster_id(int(cluster_id))
     _, BestClusterTag, _, cluster_id = _cluster_relations_for(cluster_id)
-    return (
+    stmt = (
         select(Tag, TagPack, Confidence)
         .options(joinedload(Tag.confidence))
         .options(joinedload(Tag.concepts))
         .options(joinedload(Tag.tag_type))
         .options(joinedload(Tag.tag_subject))
-        .where(BestClusterTag.cluster_id == cluster_id)
-        .where(BestClusterTag.network == network)
-        .where(Tag.tagpack_id == TagPack.id)
-        .where(BestClusterTag.tag_id == Tag.id)
+    )
+    if use_winner_view:
+        Winner = _winner_model(fresh)
+        stmt = (
+            stmt.where(Winner.cluster_id == cluster_id)
+            .where(Winner.network == network)
+            .where(Winner.acl_group.in_(groups))
+            .where(Winner.tag_id == Tag.id)
+        )
+    else:
+        stmt = (
+            stmt.where(BestClusterTag.cluster_id == cluster_id)
+            .where(BestClusterTag.network == network)
+            .where(BestClusterTag.tag_id == Tag.id)
+        )
+    return (
+        stmt.where(Tag.tagpack_id == TagPack.id)
         .where(TagPack.acl_group.in_(groups))
         .where(Confidence.id == Tag.confidence_id)
         .order_by(Confidence.level.desc(), *_definer_tie_break())
@@ -448,7 +499,11 @@ def _get_best_cluster_tag_stmt(cluster_id: int, network: str, groups: List[str])
 
 
 def _get_best_cluster_tag_winners_stmt(
-    cluster_ids: List[int], network: str, groups: List[str], fresh: bool
+    cluster_ids: List[int],
+    network: str,
+    groups: List[str],
+    fresh: bool,
+    use_winner_view: bool = False,
 ):
     # Takes RAW ids of one regime (callers split mixed public id lists via
     # _routed_id_batches). Picks (cluster_id, winning_tag_id) per cluster at
@@ -458,7 +513,22 @@ def _get_best_cluster_tag_winners_stmt(
     # cluster's tagset would be shipped back through the joinedloaded
     # relationships and Cartesian'd by Tag.concepts, observed at >5min on
     # a single cluster before this rewrite.
+    # With use_winner_view, the candidates are the precomputed winners of
+    # the caller's groups (see _get_best_cluster_tag_stmt).
     _, BestClusterTag, _ = _cluster_models(fresh)
+    if use_winner_view:
+        Winner = _winner_model(fresh)
+        return (
+            select(Winner.cluster_id, Tag.id)
+            .distinct(Winner.cluster_id)
+            .where(Winner.cluster_id.in_(cluster_ids))
+            .where(Winner.network == network)
+            .where(Winner.acl_group.in_(groups))
+            .where(Winner.tag_id == Tag.id)
+            .where(Tag.tagpack_id == TagPack.id)
+            .where(Confidence.id == Tag.confidence_id)
+            .order_by(Winner.cluster_id, Confidence.level.desc(), *_definer_tie_break())
+        )
     return (
         select(BestClusterTag.cluster_id, Tag.id)
         .distinct(BestClusterTag.cluster_id)
@@ -522,27 +592,113 @@ def _get_tags_with_joinedloads_by_ids_stmt(tag_ids: List[int]):
     )
 
 
+def _get_private_actor_tag_page_ids_stmt(
+    actor: str,
+    offset: Optional[int],
+    page_size: Optional[int],
+    groups: List[str],
+    network: Optional[str],
+    after: Optional[Tuple[int, int]] = None,
+):
+    """Ids of a page of an actor's tags, for callers who see nearly all of them.
+
+    Confidence.level lives in another table, so no index yields this order
+    directly, and sorting all tags of a big actor costs seconds per page.
+    Instead take the first offset + page_size ids of each confidence from
+    tag_actor_confidence_id_idx and pick the page from those: the page can only
+    hold tags from that head of each confidence's list. The cost then follows
+    the page depth, not the actor's tag count.
+
+    With `after` (the (confidence level, tag id) of the previous page's last
+    tag) instead of an offset, each head starts behind that position, so every
+    page costs the same however deep (keyset paging).
+    """
+    # Aliased: the outer statement selects Tag and Confidence too, and would
+    # otherwise correlate them out of this subquery.
+    page_tag = aliased(Tag)
+    page_confidence = aliased(Confidence)
+    head = (
+        select(page_tag.id)
+        .where(page_tag.actor_id == actor)
+        # BETWEEN, not ==, plus confidence in the ORDER BY: with ==, Postgres
+        # drops confidence from the sort, tag_pkey then yields the order too,
+        # and under the LIMIT a walk over all tags can look cheap. It takes
+        # seconds or more for a confidence with few tags.
+        .where(page_tag.confidence_id.between(page_confidence.id, page_confidence.id))
+        .where(page_tag.tagpack_id == TagPack.id)
+        .where(TagPack.acl_group.in_(groups))
+        .order_by(page_tag.confidence_id, page_tag.id)
+    )
+    if network is not None:
+        head = head.where(page_tag.network == network)
+    if after is not None:
+        level, tag_id = after
+        # in the previous page's level only the tags behind it; lower levels
+        # from their start (higher ones are filtered out below)
+        head = head.where(or_(page_confidence.level < level, page_tag.id > tag_id))
+        offset = None
+    if page_size is not None:
+        head = head.limit((offset or 0) + page_size)
+    head = head.correlate(page_confidence).lateral("confidence_head")
+
+    stmt = (
+        select(head.c.id)
+        .select_from(page_confidence)
+        .join(head, true())
+        .order_by(desc(page_confidence.level), head.c.id)
+        .offset(offset)
+        .limit(page_size)
+    )
+    if after is not None:
+        stmt = stmt.where(page_confidence.level <= after[0])
+    return stmt
+
+
 def _get_tags_by_actorid_stmt(
     actor: str,
     offset: Optional[int],
     page_size: Optional[int],
     groups: List[str],
     network: Optional[str],
+    after: Optional[Tuple[int, int]] = None,
 ):
+    """An actor's tags ordered by confidence level (highest first), then id.
+
+    A page either by `offset` or, cheaper for deep pages, `after`: the
+    (confidence level, tag id) of the previous page's last tag."""
     q = (
         select(Tag, TagPack, Confidence)
         .options(joinedload(Tag.confidence))
         .options(joinedload(Tag.concepts))
         .options(joinedload(Tag.tag_type))
         .options(joinedload(Tag.tag_subject))
-        .where(Tag.actor_id == actor)
         .where(Tag.tagpack_id == TagPack.id)
-        .where(TagPack.acl_group.in_(groups))
         .where(Confidence.id == Tag.confidence_id)
-        .offset(offset)
-        .limit(page_size)
         .order_by(desc(Confidence.level), Tag.id)
     )
+    if "private" in groups:
+        return q.where(
+            Tag.id.in_(
+                _get_private_actor_tag_page_ids_stmt(
+                    actor, offset, page_size, groups, network, after=after
+                )
+            )
+        )
+
+    # Few tagpacks are visible without private access, so Postgres starts from
+    # those. The ids statement above would read all of the actor's tags to find
+    # the visible ones, seconds of work for a big actor with mostly private tags.
+    q = q.where(Tag.actor_id == actor).where(TagPack.acl_group.in_(groups))
+    if after is not None:
+        level, tag_id = after
+        q = q.where(
+            or_(
+                Confidence.level < level,
+                and_(Confidence.level == level, Tag.id > tag_id),
+            )
+        )
+        offset = None
+    q = q.offset(offset).limit(page_size)
     if network is not None:
         q = q.where(Tag.network == network)
     return q
@@ -657,18 +813,96 @@ def _get_count_by_clusters_batch_stmt(
     )
 
 
+# Actor search ranks in tiers, not by trigram similarity alone. Whole-string
+# similarity rewards look-alikes ("BTFinance" for "binance") over real matches
+# with extra words ("Binance Multi Chain Capital"). Each actor is matched by its
+# id, its label and the aliases in its context, all normalized like the query
+# (lowercase, alphanumerics only). Lower tier wins:
+#   0  a term equals the query          "binance us" -> binance (alias binanceus)
+#   1  a term starts with the query     "binance" -> binancemultichaincapital
+#   2  a label word starts with the query  "group" -> "Lazarus Group"
+#   3  a term contains the query (queries of ACTOR_SEARCH_MIN_SUBSTRING+ chars)
+#   4  fuzzy: trigram similarity >= ACTOR_SEARCH_FUZZY_MIN, returned only when
+#      tiers 0-3 find nothing, as a typo fallback ("binnace" -> binance)
+# Within a tier: closest term first, then shorter label, then id.
+ACTOR_SEARCH_FUZZY_MIN = 0.3
+ACTOR_SEARCH_MIN_SUBSTRING = 4
+
+# Passed as a bind parameter: a literal "[:alnum:]" in text() is too close to
+# SQLAlchemy's ":name" bind syntax.
+_NON_ALNUM_RE = "[^[:alnum:]]+"
+_NON_ALNUM_PY = re.compile(r"[\W_]+", re.UNICODE)  # Python side, same set
+
+_ACTOR_SEARCH_SQL = """
+WITH terms AS (
+    SELECT a.id, a.label, t.term
+    FROM actor a
+    CROSS JOIN LATERAL (
+        SELECT regexp_replace(lower(a.id), :non_alnum, '', 'g') AS term
+        UNION ALL
+        SELECT regexp_replace(lower(a.label), :non_alnum, '', 'g')
+        UNION ALL
+        SELECT regexp_replace(lower(al.alias), :non_alnum, '', 'g')
+        FROM jsonb_array_elements_text(
+            CASE
+                WHEN a.context IS JSON OBJECT
+                     AND jsonb_typeof(a.context::jsonb -> 'aliases') = 'array'
+                THEN a.context::jsonb -> 'aliases'
+                ELSE '[]'::jsonb
+            END
+        ) AS al(alias)
+    ) t
+    WHERE t.term <> ''
+),
+scored AS (
+    SELECT
+        id,
+        label,
+        min(
+            CASE
+                WHEN term = :q THEN 0
+                WHEN starts_with(term, :q) THEN 1
+                WHEN ' ' || trim(regexp_replace(lower(label), :non_alnum, ' ', 'g'))
+                     LIKE '% ' || :q_words || '%' THEN 2
+                WHEN :allow_substring AND strpos(term, :q) > 0 THEN 3
+                ELSE 4
+            END
+        ) AS tier,
+        max(similarity(term, :q)) AS sim
+    FROM terms
+    GROUP BY id, label
+)
+SELECT id, label, tier, sim
+FROM scored
+WHERE tier < 4
+   OR (sim >= :fuzzy_min AND NOT EXISTS (SELECT 1 FROM scored WHERE tier < 4))
+ORDER BY tier, sim DESC, length(label), id
+LIMIT :limit
+"""
+
+
+def _actor_search_params(query: str) -> Optional[dict]:
+    """Bind parameters for _ACTOR_SEARCH_SQL; None when nothing is searchable."""
+    q = alphanumeric_lower(query)
+    if not q:
+        return None
+    # The query's words, joined by single spaces, as the label is for tier 2.
+    # Only alphanumerics and spaces, so no LIKE wildcard can slip through.
+    q_words = " ".join(_NON_ALNUM_PY.sub(" ", query.lower()).split())
+    return {
+        "q": q,
+        "q_words": q_words,
+        "allow_substring": len(q) >= ACTOR_SEARCH_MIN_SUBSTRING,
+        "fuzzy_min": ACTOR_SEARCH_FUZZY_MIN,
+        "non_alnum": _NON_ALNUM_RE,
+    }
+
+
 def _get_similar_actors_stmt(query: str, limit: int):
-    return (
-        select(
-            Actor.label,
-            Actor.id,
-            func.similarity(Actor.label, query).label("sim_score"),
-        )
-        .where(Actor.label.op("%")(query))
-        .order_by(desc("sim_score"))
-        .limit(limit)
-        .distinct()
-    )
+    params = _actor_search_params(query)
+    if params is None:
+        return None
+    return text(_ACTOR_SEARCH_SQL).bindparams(**params, limit=limit)
 
 
 def _get_similar_tag_labels_stmt(query: str, limit: int, groups: List[str]):
@@ -868,6 +1102,10 @@ def _get_labels_by_clusterids_batch_stmt(
 
 
 # Facades
+# How long a missing best_cluster_tag_winner view is trusted to stay missing.
+WINNER_VIEW_RECHECK_S = 300
+
+
 def _inject_session(f):
     @wraps(f)
     async def inner_f(self, *args, **kwargs):
@@ -892,6 +1130,42 @@ class TagstoreDbAsync:
         # the tag summary (see _only_actor_tags). REST sets it from
         # tag_summary_only_propagate_high_confidence_actors.
         self.only_actor_tags_in_actor_lists = only_actor_tags_in_actor_lists
+        # fresh -> (winner view exists, monotonic time of the check)
+        self._winner_view_state: Dict[bool, tuple] = {}
+
+    async def _use_winner_view(self, session, fresh: bool) -> bool:
+        """Whether the best_cluster_tag_winner view of the regime exists and
+        this connection may read it.
+
+        A tagstore created before the view was added lacks it, and a view
+        created by another role is unreadable for a read-only account until
+        it is granted; lookups then fall back to the candidate view. Such a
+        view is checked again after WINNER_VIEW_RECHECK_S, so creating or
+        granting it takes effect without a restart."""
+        state = self._winner_view_state.get(fresh)
+        now = time.monotonic()
+        if state is not None and (state[0] or now - state[1] < WINNER_VIEW_RECHECK_S):
+            return state[0]
+        name = _winner_model(fresh).__tablename__
+        exists = (
+            await session.exec(
+                # NULL (no such relation) counts as false
+                text(
+                    "SELECT coalesce(has_table_privilege("
+                    "to_regclass(:name)::oid, 'SELECT'), false)"
+                ).bindparams(name=name)
+            )
+        ).one()[0]
+        if not exists and state is None:
+            logger.warning(
+                f"Materialized view {name} is missing or not readable for this "
+                "database user: best cluster tags "
+                "are picked from all candidates, which is slow for clusters "
+                "with many definer tags (create it, see best_cluster_tag_winner "
+                "in tagstore/db/init.sql, and GRANT SELECT to the read role)"
+            )
+        self._winner_view_state[fresh] = (bool(exists), now)
+        return bool(exists)
 
     @staticmethod
     def from_url(db_url):
@@ -1225,8 +1499,11 @@ class TagstoreDbAsync:
         for raw_ids, fresh, shift in _routed_id_batches(cluster_ids):
             if not raw_ids:
                 continue
+            use_winner = await self._use_winner_view(session, fresh)
             winners = await session.exec(
-                _get_best_cluster_tag_winners_stmt(raw_ids, network, groups, fresh)
+                _get_best_cluster_tag_winners_stmt(
+                    raw_ids, network, groups, fresh, use_winner_view=use_winner
+                )
             )
             cid_to_tag_id.update({cid + shift: tid for cid, tid in winners})
         if not cid_to_tag_id:
@@ -1347,12 +1624,18 @@ class TagstoreDbAsync:
         page_size: Optional[int],
         groups: List[str],
         network: Optional[str] = None,
+        after: Optional[Tuple[int, int]] = None,
         session=None,
     ) -> List[Tag]:
         return (
             await session.exec(
                 _get_tags_by_actorid_stmt(
-                    actor.strip(), offset, page_size, groups, network=network
+                    actor.strip(),
+                    offset,
+                    page_size,
+                    groups,
+                    network=network,
+                    after=after,
                 )
             )
         ).unique()
@@ -1372,6 +1655,30 @@ class TagstoreDbAsync:
         )
         return [TagPublic.fromDB(t, tp) for t, tp, _ in results]
 
+    @_inject_session
+    async def get_actor_tag_page(
+        self,
+        actor: str,
+        page_size: int,
+        groups: List[str],
+        offset: Optional[int] = None,
+        after: Optional[Tuple[int, int]] = None,
+        network: Optional[str] = None,
+        session=None,
+    ) -> List[Tuple[TagPublic, Tuple[int, int]]]:
+        """A page of an actor's tags, each with its position (confidence
+        level, tag id) for keyset paging: pass the last one as `after`."""
+        results = await self._get_tags_by_actorid(
+            actor.strip(),
+            offset,
+            page_size,
+            groups,
+            network=network,
+            after=after,
+            session=session,
+        )
+        return [(TagPublic.fromDB(t, tp), (c.level, t.id)) for t, tp, c in results]
+
     # Other tag stuff
 
     @_inject_session
@@ -1380,8 +1687,15 @@ class TagstoreDbAsync:
     ) -> Optional[TagPublic]:
         if not is_representable_entity_id(int(cluster_id)):
             return None
+        use_winner = await self._use_winner_view(
+            session, is_fresh_cluster_id(int(cluster_id))
+        )
         result = (
-            await session.exec(_get_best_cluster_tag_stmt(cluster_id, network, groups))
+            await session.exec(
+                _get_best_cluster_tag_stmt(
+                    cluster_id, network, groups, use_winner_view=use_winner
+                )
+            )
         ).first()
         if result is not None:
             t, tp, _ = result
@@ -1495,8 +1809,11 @@ class TagstoreDbAsync:
     async def search_actor_labels(
         self, label: str, limit: int, session=None
     ) -> List[HumanReadableId]:
-        results = await session.exec(_get_similar_actors_stmt(label.strip(), limit))
-        return [HumanReadableId(id=itm, label=lbl) for lbl, itm, _ in results]
+        stmt = _get_similar_actors_stmt(label, limit)
+        if stmt is None:
+            return []
+        results = await session.exec(stmt)
+        return [HumanReadableId(id=itm, label=lbl) for itm, lbl, _, _ in results]
 
     @_inject_session
     async def search_labels(
@@ -1508,6 +1825,8 @@ class TagstoreDbAsync:
         query_labels: bool = True,
         session=None,
     ) -> LabelSearchResultPublic:
+        """`label` is the raw user query. Actor search needs its word
+        boundaries; tag labels are matched on the alphanumeric form."""
         return LabelSearchResultPublic(
             actor_labels=(
                 await self.search_actor_labels(label.strip(), limit, session=session)
@@ -1519,7 +1838,10 @@ class TagstoreDbAsync:
                     HumanReadableId(id=x, label=x)
                     for x in (
                         await self.search_tag_labels(
-                            label, limit, groups, session=session
+                            alphanumeric_lower_identifier(label.strip()),
+                            limit,
+                            groups,
+                            session=session,
                         )
                     )
                 ]
@@ -1533,6 +1855,23 @@ class TagstoreDbAsync:
         self, tag: UserReportedAddressTag, acl_group: str = "public", session=None
     ) -> str:
         IDUserReportedTagpack = f"manual-user-reported-tagpack-{acl_group}"
+
+        # Checked first, so an unknown concept stores nothing (not even the tagpack).
+        concept_ids = list(
+            dict.fromkeys(c.strip() for c in tag.concepts or [] if c and c.strip())
+        )
+        if concept_ids:
+            known = set(
+                (
+                    await session.exec(
+                        select(Concept.id).where(Concept.id.in_(concept_ids))
+                    )
+                ).all()
+            )
+            unknown = [c for c in concept_ids if c not in known]
+            if unknown:
+                raise UnknownConceptsException(unknown)
+
         q = select(TagPack).where(TagPack.id == IDUserReportedTagpack)
         tp = (await session.exec(q)).one_or_none()
 
@@ -1554,8 +1893,11 @@ class TagstoreDbAsync:
 
         context = {"user": tag.user, "uuid": unique_id}
 
-        identifier = _normalize_subject_id(tag.address)
         network = tag.network.upper()
+        # Same normalization as the tagpack importer (BCH cashaddr -> legacy,
+        # hex lowercased): lookups search the stored form, so a cashaddr
+        # stored as typed would never be found or cluster-mapped.
+        identifier = normalize_tag_address(tag.address.strip(), network, "report")
 
         tagN = Tag(
             label=tag.label,
@@ -1572,7 +1914,12 @@ class TagstoreDbAsync:
 
         if actor is not None:
             tagN.actor_id = actor.id
-            tagN.concepts = [TagConcept(concept_id=c) for c in actor.concepts]
+        tag_concepts = list(
+            dict.fromkeys(
+                [*(actor.concepts if actor is not None else []), *concept_ids]
+            )
+        )
+        tagN.concepts = [TagConcept(concept_id=c) for c in tag_concepts]
 
         # The cluster-mapping job only maps what is in `address` (the tagpack
         # importer writes it alongside every tag); without this row a

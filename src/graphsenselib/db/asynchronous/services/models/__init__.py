@@ -105,6 +105,7 @@ class Entity(BaseModel):
     best_address_tag: Optional[AddressTag] = None
     no_address_tags: int
     actors: Optional[List[LabeledItemRef]] = None
+    is_possible_service: Optional[bool] = None
 
 
 class Address(BaseModel):
@@ -380,6 +381,15 @@ class ExternalConversion(BaseModel):
     to_network: str
     from_is_supported_asset: bool
     to_is_supported_asset: bool
+    # any string: the rows an external backend pairs are validated as this
+    # model, and a name newer than the API's list must not cost the pair
+    # (the API row drops it, web/translators.py bridge_names)
+    protocol: Optional[str] = None
+    protocol_app: Optional[str] = None
+    transfer_id: Optional[str] = None
+    # an external backend's row that is not final says why (a lookup failed
+    # or was cut off); None on every row of our own
+    partial_reason: Optional[str] = None
 
 
 class LinkUtxo(BaseModel):
@@ -443,6 +453,8 @@ class LabelSummary(BaseModel):
     concepts: List[str] = Field(default_factory=list)
     lastmod: Optional[int] = None
     inherited_from: Optional[str] = None
+    actors: List[str] = Field(default_factory=list)
+    tag_types: List[str] = Field(default_factory=list)
 
 
 class CrossChainPubkeyRelatedAddress(BaseModel):

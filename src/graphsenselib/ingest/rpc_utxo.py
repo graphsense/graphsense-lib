@@ -75,6 +75,7 @@ _BLOCK_BLACKLIST = frozenset(
         "trees",  # note commitment tree state
         "chainSupply",  # chain supply info
         "valuePools",  # shielded pool balances
+        "nsmValueBalance",  # NU7 NSM value balance and its change (Zebra 7.2.0+)
         # LTC-specific
         "mweb",  # MimbleWimble Extension Block data
         # BCH-specific

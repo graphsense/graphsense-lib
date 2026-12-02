@@ -1,9 +1,9 @@
 """Tags API routes"""
 
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Path, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from graphsenselib.web.service import ServiceContext
 from graphsenselib.web.models import (
@@ -16,6 +16,7 @@ from graphsenselib.web.models import (
 from graphsenselib.web.routes.base import (
     PluginRoute,
     get_ctx,
+    get_tag_list_max_items,
     get_username,
     normalize_page,
 )
@@ -36,6 +37,16 @@ class UserReportedTag(BaseModel):
     actor: Optional[str] = None
     label: str
     description: Optional[str] = None
+    concepts: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Additional concept ids for the address, from the concept taxonomy "
+            "(GET /tags/taxonomies/concept/concepts), e.g. hot_wallet, "
+            "cold_wallet, deposit_wallet. Added to the concepts of the actor, "
+            "if one is given. Unknown ids are rejected with 400."
+        ),
+        examples=[["hot_wallet"]],
+    )
 
 
 @router.get(
@@ -56,6 +67,7 @@ async def list_address_tags(
     page: PageQuery = None,
     pagesize: PagesizeQuery = None,
     ctx: ServiceContext = Depends(get_ctx),
+    max_items: Optional[int] = Depends(get_tag_list_max_items),
 ):
     """Returns paginated address tags for a label."""
     result = await service.list_address_tags(
@@ -63,6 +75,7 @@ async def list_address_tags(
         label=label,
         page=normalize_page(page),
         pagesize=pagesize,
+        max_items=max_items,
     )
     return result
 
@@ -110,6 +123,7 @@ async def get_actor_tags(
     page: PageQuery = None,
     pagesize: PagesizeQuery = None,
     ctx: ServiceContext = Depends(get_ctx),
+    max_items: Optional[int] = Depends(get_tag_list_max_items),
 ):
     """Returns paginated tags associated with an actor."""
     result = await service.get_actor_tags(
@@ -117,6 +131,7 @@ async def get_actor_tags(
         actor=actor,
         page=normalize_page(page),
         pagesize=pagesize,
+        max_items=max_items,
     )
     return result
 

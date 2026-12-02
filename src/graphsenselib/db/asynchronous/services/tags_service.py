@@ -1,10 +1,16 @@
 import asyncio
+import base64
 import logging
+import re
 import time
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple, Union, Callable
 
 from graphsenselib.config.config import SlackTopic
-from graphsenselib.errors import FeatureNotAvailableException, NotFoundException
+from graphsenselib.errors import (
+    BadUserInputException,
+    FeatureNotAvailableException,
+    NotFoundException,
+)
 from graphsenselib.utils.address import address_to_user_format
 from graphsenselib.utils.slack import send_message_to_slack
 
@@ -45,7 +51,7 @@ TAG_SUMMARIES_SLOW_WARN_S = 10.0
 class TagInsertConfigProtocol(Protocol):
     enable_user_tag_reporting: bool
     slack_info_hook: Dict[str, SlackTopic]
-    privacy_preserving_tag_notification: bool
+    privacy_preserving_tag_notifications: bool
 
 
 class TagstoreProtocol(Protocol):
@@ -58,6 +64,14 @@ class TagstoreProtocol(Protocol):
     async def get_tags_by_label(
         self, label: str, offset: int, page_size: Optional[int], groups: List[str]
     ) -> List[Any]: ...
+    async def get_actor_tag_page(
+        self,
+        actor: str,
+        page_size: int,
+        groups: List[str],
+        offset: Optional[int] = None,
+        after: Optional[Tuple[int, int]] = None,
+    ) -> List[Tuple[Any, Tuple[int, int]]]: ...
     async def get_taxonomies(
         self, taxonomies: Optional[Any] = None
     ) -> List[Tuple[Any, Any]]: ...
@@ -109,6 +123,47 @@ class MockConceptProtocol:
 
     def get_taxonomy_concept_label(self, taxonomy: Any, concept_id: str) -> str:
         return concept_id
+
+
+# Tag listings by actor or by label: without a pagesize they returned every
+# matching tag in one response (millions for a big actor or a common label),
+# and each page costs a lookup per tag plus an OFFSET scan. Missing pagesize ->
+# the default, larger ones are capped; next_page keeps working as before, so a
+# client that pages on simply gets more, smaller pages.
+TAG_LIST_DEFAULT_PAGESIZE = 100
+TAG_LIST_MAX_PAGESIZE = 500
+
+
+def tag_list_pagesize(pagesize: Optional[int]) -> int:
+    """Effective page size of the tag listings by actor and by label."""
+    if pagesize is None:
+        return TAG_LIST_DEFAULT_PAGESIZE
+    return max(1, min(pagesize, TAG_LIST_MAX_PAGESIZE))
+
+
+# next_page tokens of the actor tag listing: opaque on purpose (base64url of a
+# versioned "v1:<confidence level>:<tag id>"), so clients pass them through
+# instead of building or parsing them, and the format can change behind "v1".
+_KEYSET_TOKEN = re.compile(r"^v1:(-?\d+):(\d+)$")
+
+
+def tag_keyset_token(position: Tuple[int, int]) -> str:
+    """next_page token of the actor tag listing: where the next page
+    continues, after the last tag's (confidence level, tag id)."""
+    level, tag_id = position
+    raw = f"v1:{level}:{tag_id}".encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def parse_tag_keyset_token(token: str) -> Tuple[int, int]:
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode()
+    except (ValueError, UnicodeDecodeError):
+        raise BadUserInputException("Invalid page")
+    m = _KEYSET_TOKEN.match(raw)
+    if not m:
+        raise BadUserInputException("Invalid page")
+    return int(m.group(1)), int(m.group(2))
 
 
 class TagsService:
@@ -361,6 +416,8 @@ class TagsService:
                     concepts=v.concepts,
                     lastmod=v.lastmod,
                     inherited_from=v.inherited_from,
+                    actors=v.actors,
+                    tag_types=v.tag_types,
                 )
                 for (key, v) in td.label_digest.items()
             },
@@ -662,41 +719,72 @@ class TagsService:
         else:
             return self._actor_from_actor_public(a)
 
+    def _tag_list_window(
+        self, offset: int, pagesize: int, max_items: Optional[int]
+    ) -> int:
+        """How many tags this page may hold for a caller bound by max_items."""
+        if max_items is None:
+            return pagesize
+        if offset >= max_items:
+            raise BadUserInputException(
+                f"Invalid page: only the first {max_items} tags can be paged"
+            )
+        return min(pagesize, max_items - offset)
+
     async def get_actor_tags(
         self,
         actor_id: str,
         tagstore_groups: List[str],
-        page: Optional[int] = None,
+        page: Union[int, str, None] = None,
         pagesize: Optional[int] = None,
+        max_items: Optional[int] = None,
     ) -> AddressTagResult:
-        page = page or 0
+        """A page of an actor's tags.
 
-        assert page is None or isinstance(page, int)
+        Callers bound by max_items page by number (offset) within the first
+        max_items tags. Everyone else gets keyset tokens as next_page, so a
+        deep page costs the same as the first; a page number from an older
+        client still works for them and continues with a token.
+        """
+        pagesize = tag_list_pagesize(pagesize)
+        after, offset = None, 0
+        if isinstance(page, str):
+            if max_items is not None:
+                raise BadUserInputException(
+                    f"Invalid page: only the first {max_items} tags can be paged"
+                )
+            after = parse_tag_keyset_token(page)
+        else:
+            offset = (page or 0) * pagesize
+        fetch = self._tag_list_window(offset, pagesize, max_items)
 
-        tags = await self.tagstore.get_tags_by_actorid(
+        rows = await self.tagstore.get_actor_tag_page(
             actor_id,
-            offset=page * (pagesize or 0),
-            page_size=pagesize + 1 if pagesize is not None else None,
-            groups=tagstore_groups,
+            fetch + 1,  # one more, to know whether there is a next page
+            tagstore_groups,
+            offset=offset if after is None else None,
+            after=after,
         )
+        has_more = len(rows) > fetch
+        rows = rows[:fetch]
 
-        is_last_page = pagesize is None or len(tags) <= pagesize
-        tags = tags[
-            : pagesize or len(tags)
-        ]  # Throw away the extra tag if we fetched one for pagination
+        if not has_more or not rows:
+            next_page = None
+        elif max_items is not None:
+            next_page = str((page or 0) + 1) if offset + pagesize < max_items else None
+        else:
+            next_page = tag_keyset_token(rows[-1][1])
 
+        tags = [t for t, _ in rows]
         tag_entities = await self._get_entities_dict(self.db, tags)
-
-        return self._get_address_tag_result(
-            page,
-            pagesize,
-            [
+        return AddressTagResult(
+            next_page=next_page,
+            address_tags=[
                 self._address_tag_from_public_tag(
                     t, tag_entities[(t.identifier, t.network)]
                 )
                 for t in tags
             ],
-            is_last_page,
         )
 
     async def list_address_tags_by_label(
@@ -705,35 +793,33 @@ class TagsService:
         tagstore_groups: List[str],
         page: Optional[int] = None,
         pagesize: Optional[int] = None,
+        max_items: Optional[int] = None,
     ) -> AddressTagResult:
+        pagesize = tag_list_pagesize(pagesize)
         page = page or 0
-
-        assert page is None or isinstance(page, int)
+        offset = page * pagesize
+        fetch = self._tag_list_window(offset, pagesize, max_items)
 
         tags = await self.tagstore.get_tags_by_label(
             label,
-            offset=page * (pagesize or 0),
-            page_size=pagesize + 1 if pagesize is not None else None,
+            offset=offset,
+            page_size=fetch + 1,  # one more, to know whether there is a next page
             groups=tagstore_groups,
         )
-
-        is_last_page = pagesize is None or len(tags) <= pagesize
-        tags = tags[
-            : pagesize or len(tags)
-        ]  # Throw away the extra tag if we fetched one for pagination
+        has_more = len(tags) > fetch
+        tags = tags[:fetch]
+        within = max_items is None or offset + pagesize < max_items
+        next_page = str(page + 1) if has_more and within else None
 
         tag_entities = await self._get_entities_dict(self.db, tags)
-
-        return self._get_address_tag_result(
-            page,
-            pagesize,
-            [
+        return AddressTagResult(
+            next_page=next_page,
+            address_tags=[
                 self._address_tag_from_public_tag(
                     t, tag_entities[(t.identifier, t.network)]
                 )
                 for t in tags
             ],
-            is_last_page,
         )
 
     async def get_actors_by_subjectid(
@@ -832,7 +918,10 @@ class TagsService:
         tag_acl_group: str,
     ) -> Optional[str]:
         try:
-            from graphsenselib.tagstore.db import TagAlreadyExistsException
+            from graphsenselib.tagstore.db import (
+                TagAlreadyExistsException,
+                UnknownConceptsException,
+            )
         except ImportError as e:
             raise ImportError(
                 "tagstore is required for tag reporting. "
@@ -841,8 +930,10 @@ class TagsService:
 
         reporting_enabled = config.enable_user_tag_reporting
 
+        # The config field is plural (web/config.py); reading the singular
+        # name silently fell back to True, so the setting had no effect.
         privacy_preserving_tag_notification = getattr(
-            config, "privacy_preserving_tag_notification", True
+            config, "privacy_preserving_tag_notifications", True
         )
 
         insert_id = None
@@ -858,6 +949,11 @@ class TagsService:
                 # nothing new to review, so no notification either.
                 logger.info("Tag already exists, ignoring insert.")
                 return e.existing_id
+            except UnknownConceptsException as e:
+                raise BadUserInputException(
+                    f"Unknown concepts: {', '.join(e.unknown)}. Use concept ids "
+                    "from /tags/taxonomies/concept/concepts."
+                ) from e
 
             info_hook = config.slack_info_hook
 

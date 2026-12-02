@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Protocol, Union, Tuple
 
 from graphsenselib.defi import Bridge, ExternalSwap
@@ -19,7 +20,7 @@ from graphsenselib.utils.transactions import (
     SubTransactionIdentifier,
     SubTransactionType,
 )
-from graphsenselib.utils.rest_utils import is_eth_like
+from graphsenselib.utils.rest_utils import is_eth_like, parse_asset_list
 from graphsenselib.config import currency_to_schema_type
 
 from .common import std_tx_from_row
@@ -139,6 +140,19 @@ class DatabaseProtocol(Protocol):
     async def get_address(
         self, currency: str, address: str
     ) -> Optional[Dict[str, Any]]: ...
+
+
+@dataclass(frozen=True)
+class TxConversions:
+    """The conversions of a tx (TxsService.get_conversions), and the bridges
+    graphsense-lib finds only half of (defi/bridging/delegated.py), which an
+    external backend may complete."""
+
+    conversions: Tuple[ExternalConversion, ...] = ()
+    half_bridges: Tuple[ExternalConversion, ...] = ()
+    whole_tx: bool = False
+    # the bridges the tx may be a fill of (delegated.possible_fills)
+    possible_fills: Tuple[str, ...] = ()
 
 
 class TxsService:
@@ -360,11 +374,12 @@ class TxsService:
                 )
             )
 
-        if asset is not None:
+        requested_assets = parse_asset_list(asset)
+        if requested_assets is not None:
             results_list = [
                 x
                 for x in results_list
-                if x.currency.strip().upper() == asset.strip().upper()
+                if x.currency.strip().upper() in requested_assets
             ]
 
         next_page = None
@@ -590,6 +605,9 @@ class TxsService:
             to_network=bridge.toNetwork,
             from_is_supported_asset=from_is_supported_asset,
             to_is_supported_asset=to_is_supported_asset,
+            protocol=bridge.protocol,
+            protocol_app=bridge.protocolApp,
+            transfer_id=bridge.transferId,
         )
 
     async def get_conversions(
@@ -598,8 +616,11 @@ class TxsService:
         identifier: str,
         included_bridges: Tuple[str, ...] = (),
         cow_protocol_swaps: bool = True,
-    ) -> List[ExternalConversion]:
-        """Extract swap/bridge information from a single transaction hash."""
+    ) -> TxConversions:
+        """Extract swap/bridge information from a single transaction hash.
+
+        Both the conversions and the half bridges are filtered to the
+        identifier's sub-tx suffix."""
         # UTXO networks are supported for THORChain bridging (via OP_RETURN memo)
         supports_conversion_extraction = is_eth_like(currency) or (
             currency.lower() in UTXO_NETWORKS and "thorchain" in included_bridges
@@ -608,7 +629,7 @@ class TxsService:
             # currently we only support swap/bridge extraction for EVM-like networks and UTXO
             # networks with thorchain bridging, so if it's not that, return empty list (instead of raising)
             # since this is an optional endpoint and we don't want to break anything by raising errors for unsupported networks
-            return []
+            return TxConversions()
             # raise BadUserInputException(
             #     f"Swap extraction is only supported for EVM-like networks, not {currency}"
             # )
@@ -632,13 +653,14 @@ class TxsService:
         if not tx:
             raise TransactionNotFoundException(currency, tx_hash)
 
-        conversions_gslib = await get_conversions_from_db(
+        detected = await get_conversions_from_db(
             currency,
             self.db,
             tx,
             included_bridges=included_bridges,
             cow_protocol_swaps=cow_protocol_swaps,
         )
+        conversions_gslib = detected.conversions
 
         # A sub-tx identifier pointing to the root trace of the tx (trace_address == "")
         # is semantically equivalent to the whole tx, so treat it as such.
@@ -654,20 +676,19 @@ class TxsService:
 
         # if it is a raw tx hash without a subtx, dont filter, otherwise
         # filter the conversions to the ones that have either fromPayment or toPayment as identifier
-        if tx_obj.tx_type is SubTransactionType.ExternalTx or is_root_trace:
-            filtered_conversions = conversions_gslib
-        else:
-            filtered_conversions = [
-                c
-                for c in conversions_gslib
-                if strip_0x(c.fromPayment.lower())
-                == strip_0x(tx_obj.to_string()).lower()
-                or strip_0x(c.toPayment.lower()) == strip_0x(tx_obj.to_string()).lower()
-            ]
+        whole_tx = tx_obj.tx_type is SubTransactionType.ExternalTx or is_root_trace
+        sub_tx = strip_0x(tx_obj.to_string()).lower()
+
+        def wanted(c: Union[ExternalSwap, Bridge]) -> bool:
+            return (
+                whole_tx
+                or strip_0x(c.fromPayment.lower()) == sub_tx
+                or strip_0x(c.toPayment.lower()) == sub_tx
+            )
 
         conversions = []
 
-        for conversion in filtered_conversions:
+        for conversion in filter(wanted, conversions_gslib):
             if isinstance(conversion, ExternalSwap):
                 conversions.append(
                     self._conversion_from_external_swap(currency, conversion)
@@ -677,4 +698,13 @@ class TxsService:
             else:
                 raise ValueError(f"Unknown conversion type: {type(conversion)}")
 
-        return conversions
+        half_bridges = tuple(
+            self._conversion_from_bridge(bridge)
+            for bridge in filter(wanted, detected.half_bridges)
+        )
+        return TxConversions(
+            tuple(conversions),
+            half_bridges,
+            whole_tx=whole_tx,
+            possible_fills=detected.possible_fills,
+        )

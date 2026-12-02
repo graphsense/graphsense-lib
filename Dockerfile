@@ -22,15 +22,15 @@
 # Not a shared `AS python-base` stage, because Dependabot would then try to
 # resolve `FROM python-base` as an image. It bumps both lines in one PR.
 # =============================================================================
-FROM ghcr.io/astral-sh/uv:0.13.6 AS uv
-FROM eclipse-temurin:11-jre-jammy@sha256:1adc4db6079f9a35c45f36b0907dd94232a0b9b409a4088a7fe0c77b14e99294 AS java11
+FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
+FROM eclipse-temurin:11-jre-jammy@sha256:22a7a164657075683c69d83e55183586b1f0e72106cb11bbb96c77e32d4c92f4 AS java11
 
 # =============================================================================
 # Stage 1: builder — compiles the Python wheel and the Rust clustering wheel.
 # Carries gcc/g++/make/cmake/curl/binutils/rust/libpq-dev; none of it leaks
 # into the runtime image.
 # =============================================================================
-FROM python:3.13-slim-bookworm@sha256:e32be0e55814a08977501ca863271d9bd02443710db8f2afaf8372e2c4508530 AS builder
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS builder
 COPY --from=uv /uv /uvx /bin/
 
 ENV UV_ONLY_BINARY=1
@@ -109,7 +109,7 @@ RUN make build
 # Stage 2: runtime — fresh slim base, only the wheels and runtime OS deps.
 # This is the image that ships.
 # =============================================================================
-FROM python:3.13-slim-bookworm@sha256:e32be0e55814a08977501ca863271d9bd02443710db8f2afaf8372e2c4508530
+FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 COPY --from=uv /uv /uvx /bin/
 
 LABEL org.opencontainers.image.title="graphsense-lib"
@@ -136,14 +136,26 @@ ENV GIT_PYTHON_REFRESH=quiet
 #     don't need here).
 #   * git/git-lfs/openssh-client: GitPython + tagpack repo operations
 #     still run inside this container at runtime.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# `apt-get upgrade` adds the Debian security fixes released after the pinned
+# python digest was built. The layer stays cached (registry buildcache) until
+# its inputs change, i.e. until Dependabot bumps the python digest, so it does
+# not re-ship on every build: fixes arrive with the weekly digest bump, and
+# the Trivy scans (github-packages-publish.yaml, trivy-scan.yml) show what is
+# still open in between.
+# No pip in the runtime image: every install here uses uv, and pip's vendored
+# copies of msgpack/urllib3 are outdated (Trivy findings) and never updated by
+# uv.lock.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     openjdk-17-jre-headless \
     libpq5 \
     git \
     git-lfs \
     openssh-client \
     && rm -rf /var/lib/apt/lists/* \
-    && git lfs install
+    && git lfs install \
+    && python -m pip uninstall -y pip \
+    && rm -rf /root/.cache
 
 # Secondary Java 11 runtime (~136 MB) for Spark jobs submitted against the
 # prod standalone cluster: its executors run Java 11 (the hosts are shared

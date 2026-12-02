@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from fastapi import FastAPI, Request
 from starlette.middleware.cors import CORSMiddleware
 from starlette.testclient import TestClient
@@ -130,20 +131,24 @@ def make_client(
     with_role_gate=False,
     refuse_status=None,
     refuse_headers=None,
+    backend_headers=None,
     fail_with=None,
+    fail_times=None,
     with_cors=False,
     failure_skip_s=30.0,
 ):
     """Local stand-in app + recording mock backend behind the middleware.
 
     ``fail_with`` makes every backend call raise that transport error (a
-    backend that is down or hangs); ``with_cors`` wraps the stack in the CORS
+    backend that is down or hangs), or only the first ``fail_times`` calls
+    (a connection that dropped once); ``with_cors`` wraps the stack in the CORS
     middleware exactly as create_app does. ``failure_skip_s=0`` asks the
     backend on every merge, also after it failed.
 
     ``backend_capabilities=None`` makes the mock 404 the endpoint (an older
     adapter without /capabilities). ``local_related_addresses`` is the local
-    pubkey answer, or a function of (currency, address) returning it."""
+    pubkey answer, or a function of (currency, address) returning it.
+    ``backend_headers`` go on the backend's ordinary 200s."""
     app = FastAPI()
 
     @app.get("/stats")
@@ -201,7 +206,7 @@ def make_client(
 
     def backend(request: httpx.Request) -> httpx.Response:
         seen.append(request)
-        if fail_with is not None:
+        if fail_with is not None and (fail_times is None or len(seen) <= fail_times):
             raise fail_with
         if refuse_status is not None:
             return httpx.Response(
@@ -221,7 +226,9 @@ def make_client(
             if backend_related_addresses == "declines":
                 return httpx.Response(501)
             return httpx.Response(200, json=backend_related_addresses)
-        return httpx.Response(200, json={"backend_path": request.url.path})
+        return httpx.Response(
+            200, json={"backend_path": request.url.path}, headers=backend_headers
+        )
 
     config = ExternalBackendsConfig(
         enabled=enabled,
@@ -693,6 +700,80 @@ def test_an_unreachable_backend_answers_a_proxied_request_with_503():
     assert response.json() == {"detail": "The service for this network is unavailable."}
     assert [r.levelno for r in records] == [logging.ERROR]
     assert BACKEND_URL in records[0].getMessage()
+
+
+DROPPED = httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+
+def test_a_dropped_connection_on_a_proxy_is_sent_again():
+    """2026-11-03: a keep-alive connection the backend had just closed failed
+    one request, and the healthy backend was taken down for 55 s."""
+    for error in (DROPPED, httpx.ReadError("reset"), httpx.WriteError("pipe")):
+        client, seen = make_client(fail_with=error, fail_times=1)
+        with caplog_at_warning() as records:
+            response = client.get("/bnb/blocks/1")
+        assert response.status_code == 200, error
+        assert len(seen) == 2, error
+        assert records == [], error
+
+
+def test_a_dropped_connection_on_a_merge_is_sent_again():
+    for url, field, _ in MERGE_LOCAL_ANSWERS:
+        client, seen = make_client(fail_with=DROPPED, fail_times=1)
+        with caplog_at_warning() as records:
+            response = client.get(url)
+        assert response.status_code == 200, url
+        assert DECLINED_HEADER not in response.headers, url
+        assert len(response.json()[field]) > 1, url  # the backend rows are in
+        assert len(seen) == 2, url
+        assert records == [], url
+
+
+def test_a_read_only_bulk_post_is_sent_again():
+    client, seen = make_client(fail_with=DROPPED, fail_times=1)
+    response = client.post("/bnb/bulk.json/get_block", json={"height": [1]})
+    assert response.status_code == 200
+    assert len(seen) == 2
+
+
+def test_a_connection_that_drops_twice_is_a_failure():
+    """One retry, not a loop: a backend that keeps dropping is down."""
+    client, seen = make_client(fail_with=DROPPED, fail_times=2)
+    with caplog_at_warning() as records:
+        response = client.get("/bnb/blocks/1")
+    assert response.status_code == 503
+    assert len(seen) == 2
+    assert [r.levelno for r in records] == [logging.ERROR]
+
+
+def test_a_refused_connection_or_a_timeout_is_not_sent_again():
+    """Those are the backend itself; asking again only doubles the wait."""
+    for error in (httpx.ConnectError("down"), httpx.ReadTimeout("hung")):
+        client, seen = make_client(fail_with=error, fail_times=1)
+        assert client.get("/bnb/blocks/1").status_code == 503, error
+        assert len(seen) == 1, error
+
+
+def test_only_read_requests_are_sent_again():
+    from graphsenselib.web.middleware.external_backends import _is_read_only
+
+    assert _is_read_only("GET", "/bnb/blocks/1")
+    assert _is_read_only("head", "/bnb/blocks/1")
+    assert _is_read_only("POST", "/bnb/bulk.csv/get_block")
+    assert not _is_read_only("POST", "/bnb/something")
+    assert not _is_read_only("PUT", "/bnb/bulk.json/get_block")
+
+
+def test_the_backend_client_closes_idle_connections_before_the_backend():
+    """uvicorn closes an idle connection after 5 s by default; closing it here
+    first avoids sending a request on one that is about to go."""
+    config = ExternalBackendsConfig(
+        enabled=True, networks={"bnb": {"url": BACKEND_URL}}
+    )
+    client = external_backends.make_backend_client(config)
+    pool = client._transport._pool
+    assert pool._keepalive_expiry == external_backends.KEEPALIVE_EXPIRY_S < 5.0
+    assert client.timeout.read == config.timeout_s
 
 
 def test_a_proxied_backend_error_reaches_the_client_as_it_is():
@@ -1182,6 +1263,30 @@ def test_a_normal_proxy_response_is_unchanged():
     assert "retry-after" not in {k.lower() for k in response.headers}
 
 
+def test_a_proxied_partial_answer_keeps_its_no_store():
+    """A lite network's answer whose counter-chain lookup failed: the row is
+    a half that says why in the body (partial_reason, passed on untouched
+    like every proxied body), and the backend's Cache-Control: no-store is
+    kept, so no cache holds it as final. An X-Ikn-Partial header is not
+    passed on: the reason is in the row."""
+    client, _ = make_client(
+        backend_headers={
+            "Cache-Control": "no-store",
+            "X-Ikn-Partial": "counter_lookup_failed",
+        }
+    )
+    response = client.get("/bnb/txs/0xab/conversions")
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "x-ikn-partial" not in {k.lower() for k in response.headers}
+
+
+def test_a_complete_proxied_answer_says_nothing_about_caching():
+    client, _ = make_client()
+    response = client.get("/bnb/txs/0xab/conversions")
+    assert "cache-control" not in {k.lower() for k in response.headers}
+
+
 # --- partial entitlement: narrowed rows, NOT a narrowed request ----------
 #
 # All lite networks share one backend URL, so a caller entitled to one of them
@@ -1369,7 +1474,7 @@ def test_the_outage_alert_reaches_slack(monkeypatch):
     """setup_logging gives the middleware's logger the same Slack handler as
     the app's: it is a sibling logger tree, so without it the alert would
     only reach the log."""
-    from graphsenselib.utils.slack import SlackLogHandler
+    from graphsenselib.utils.slack_aggregation import SlackBurstHandler
     from graphsenselib.web.app import setup_logging
     from graphsenselib.web.config import LoggingConfig
 
@@ -1393,8 +1498,31 @@ def test_the_outage_alert_reaches_slack(monkeypatch):
     )
 
     handlers = logging.getLogger(names[2]).handlers
-    assert [type(h) for h in handlers] == [SlackLogHandler]
+    assert [type(h) for h in handlers] == [SlackBurstHandler]
     assert handlers[0].level == logging.ERROR
+    # one handler per webhook, shared by the three loggers (collapsed together)
+    assert all(logging.getLogger(n).handlers == handlers for n in names)
+    handlers[0].close()
+
+
+@pytest.mark.parametrize("level", ["INFO", "WARNING"])
+def test_the_middleware_logs_at_the_configured_level(monkeypatch, level):
+    """A sibling of the app's logger, the middleware's would otherwise keep the
+    root's WARNING and drop its INFO lines (a backend that cannot pair a
+    tx)."""
+    from graphsenselib.web.app import setup_logging
+    from graphsenselib.web.config import LoggingConfig
+
+    names = ("graphsenselib.web.app", "graphsenselib.web.middleware.external_backends")
+    for name in (*names, "asyncio", "uvicorn"):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "level", logger.level)
+    monkeypatch.setattr(logging, "basicConfig", lambda **kwargs: None)
+    monkeypatch.setattr(logging.root, "handlers", [])
+
+    setup_logging(logging.getLogger(names[0]), None, "test", LoggingConfig(level=level))
+
+    assert logging.getLogger(names[1]).getEffectiveLevel() == getattr(logging, level)
 
 
 # A hung backend cost every merge merge_timeout_s, and the dashboard asks for a

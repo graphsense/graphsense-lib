@@ -4,7 +4,7 @@ import logging
 from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastmcp import FastMCP
-from fastmcp.server.providers.skills import SkillsDirectoryProvider
+from fastmcp.skills.provider import SkillsDirectoryProvider
 from fastmcp.server.transforms import ToolTransform
 from fastmcp.tools.tool_transform import ArgTransformConfig, ToolTransformConfig
 from mcp.types import Icon
@@ -20,6 +20,7 @@ from graphsenselib.mcp.declined import (
     networks_by_backend,
     record_declined,
 )
+from graphsenselib.mcp.disconnect import RespondAfterDisconnect
 from graphsenselib.mcp.error_logging import ErrorLoggingMiddleware
 from graphsenselib.mcp.pagesize import DEFAULT_PAGESIZE, PagesizeDefaultMiddleware
 from graphsenselib.mcp.routes import make_component_fn, make_route_map_fn
@@ -114,12 +115,15 @@ def build_mcp(app, config: GSMCPConfig) -> tuple[FastMCP, AsyncExitStack]:
     # Consolidated tools receive (mcp, app, stack) but not the MCP config;
     # tools that build Pathfinder deep links (build_pathfinder_file's
     # `open_url`) read the base URL off app.state instead. None means the
-    # open-url feature is disabled: the tool then neither mints the link
-    # nor advertises it in its description.
+    # open-url feature is off: the tool then neither mints the link nor
+    # advertises it in its description. In auto mode the REST URL is set
+    # too, and the tool mints the link only for downloads on that host.
+    mode = config.pathfinder_open_url_mode
     app.state._graphsense_mcp_pathfinder_base_url = (
-        config.pathfinder_base_url.rstrip("/")
-        if config.pathfinder_open_url_enabled
-        else None
+        config.pathfinder_base_url.rstrip("/") if mode != "off" else None
+    )
+    app.state._graphsense_mcp_pathfinder_rest_url = (
+        config.pathfinder_rest_url.rstrip("/") if mode == "auto" else None
     )
 
     # The skills directory doubles as the Claude Code plugin root
@@ -199,7 +203,10 @@ def attach_to_fastapi(app, config: GSMCPConfig) -> None:
             )
         )
 
-    app.mount(config.path, mcp_asgi)
+    # Without the wrapper, a client hanging up mid tool call surfaces as
+    # "RuntimeError: No response returned." in the REST middlewares above
+    # (see mcp/disconnect.py). The lifespan above still uses mcp_asgi itself.
+    app.mount(config.path, RespondAfterDisconnect(mcp_asgi))
     app.state._graphsense_mcp_attached = True
     logger.info("graphsense MCP mounted at %s", config.path)
 

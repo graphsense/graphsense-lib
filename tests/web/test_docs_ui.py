@@ -160,7 +160,7 @@ def test_create_app_prefers_gsrest_slack_topics(monkeypatch):
     captured = {}
 
     def fake_setup_logging(
-        app_logger, slack_exception_hook, default_environment, logging_config
+        app_logger, slack_exception_hook, default_environment, logging_config, **_
     ):
         captured["slack_exception_hook"] = slack_exception_hook
         captured["default_environment"] = default_environment
@@ -189,7 +189,7 @@ def test_create_app_prefers_gsrest_slack_topics(monkeypatch):
 
 def _create_app_logs(monkeypatch, caplog, slack_topics_env):
     monkeypatch.setenv("GRAPHSENSE_SLACK_TOPICS", slack_topics_env)
-    monkeypatch.setattr("graphsenselib.web.app.setup_logging", lambda *args: None)
+    monkeypatch.setattr("graphsenselib.web.app.setup_logging", lambda *a, **kw: None)
     cfg = GSRestConfig.from_dict({"database": {"nodes": ["localhost"]}})
 
     with caplog.at_level("INFO", logger="graphsenselib.web.app"):
@@ -234,6 +234,19 @@ def test_report_tag_does_not_expose_internal_username_header_in_openapi():
     operation = spec["paths"]["/tags/report-tag"]["post"]
     parameter_names = {param["name"] for param in operation.get("parameters", [])}
     assert "x-consumer-username" not in parameter_names
+
+
+def test_report_tag_body_has_optional_concepts_in_openapi():
+    app = create_spec_app()
+    with TestClient(app) as client:
+        spec = client.get("/openapi.json").json()
+
+    ref = spec["paths"]["/tags/report-tag"]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]["$ref"]
+    body = spec["components"]["schemas"][ref.rsplit("/", 1)[-1]]
+    assert "concepts" in body["properties"]
+    assert "concepts" not in body.get("required", [])
 
 
 def test_pydantic_validation_error_is_handled_as_bad_user_input():

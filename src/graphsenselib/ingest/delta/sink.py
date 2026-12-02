@@ -9,7 +9,7 @@ try:
     import pyarrow as pa
     import pyarrow.compute  # noqa: F401 — explicit import for type checkers
     from deltalake import DeltaTable
-    from pyarrow.lib import ArrowInvalid  # ty: ignore[unresolved-import]
+    from pyarrow.lib import ArrowInvalid  # ty: ignore[import-not-found]
 except ImportError:
     _has_ingest_dependencies = False
 else:
@@ -70,7 +70,7 @@ def delta_lake_highest_block(directory: str, s3_credentials: Optional[dict] = No
     dataset = DeltaTable(
         f"{directory}/block", storage_options=storage_options
     ).to_pyarrow_dataset()
-    return pa.compute.max(  # ty: ignore[unresolved-attribute]
+    return pa.compute.max(  # ty: ignore[missing-attribute]
         dataset.to_table(columns=["block_id"])["block_id"]
     ).as_py()
 
@@ -307,7 +307,7 @@ class DeltaTableWriter:
                         schema_mode="merge",
                         predicate=predicate,
                         storage_options=storage_options,
-                        writer_properties=writer_properties,  # ty: ignore[invalid-argument-type]
+                        writer_properties=writer_properties,
                     )
                     not_written = False
                 except ArrowInvalid as e:
@@ -373,7 +373,7 @@ def read_table(path: str, table_name: str):
     if not path.startswith("s3://"):
         table_path = f"{path}/{table_name}"
         table = dl.DeltaTable(table_path)
-        return table.to_pandas()
+        return table.to_pandas(engine="datafusion")
     else:
         raise NotImplementedError("Reading from s3 not implemented yet")
 
