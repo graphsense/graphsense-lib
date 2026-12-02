@@ -20,6 +20,11 @@ Use one changelog file, but separate entries by track in each release window.
 #### Fixed
 - **An MCP client hanging up just as the server starts its reply no longer logs `RuntimeError: No response returned.`** The `/mcp` mount counted the reply as started before it was out. When the disconnect cancelled that send, the start was lost and the mount did not send its 499. It now counts the start only once it is out, and answers this case like the others: an empty 499 and one WARNING (`mcp/disconnect.py`).
 
+## [2.22.1] - 2026-12-02
+
+### Fixed
+- **ZEC ingest from Zebra 7.2.0 nodes.** Zebra 7.2.0 adds `nsmValueBalance` (the NU7 Network Sustainability Mechanism balance) to verbose `getblock` responses, and the strict RPC field check rejected every block with `Unknown RPC fields ['nsmValueBalance']`. The field is not stored and is now ignored like `chainSupply` and `valuePools`. Upgrade the ingest before or together with a Zebra 7.2.0 node.
+
 ## [2.22.0] - 2026-11-25
 
 ### Upgrade notes
