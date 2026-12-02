@@ -1477,6 +1477,29 @@ class TestZcashShieldedFieldValidation:
             "ironwood flags": 8,
         }
 
+    def test_nsm_value_balance_is_ignored(self):
+        """Zebra 7.2.0 adds ``nsmValueBalance`` to verbose ``getblock``.
+
+        The NU7 Network Sustainability Mechanism balance after the block and
+        the block's change to it, an object shaped like a ``valuePools``
+        entry. It is not stored, so it is blacklisted like ``valuePools``;
+        before that, every block from a 7.2.0 node failed validation.
+        """
+        raw = copy.deepcopy(load_zcash_block(3_479_000))
+        expected = _parse_btc_block_and_txs(
+            copy.deepcopy(raw), network="zec"
+        )
+        raw["nsmValueBalance"] = {
+            "id": "nsm",
+            "chainValue": 368.5844552,
+            "chainValueZat": 36_858_445_520,
+            "monitored": True,
+            "valueDelta": 0.0,
+            "valueDeltaZat": 0,
+        }
+
+        assert _parse_btc_block_and_txs(raw, network="zec") == expected
+
     def test_distinct_transaction_key_sets_are_covered(self):
         """The NU6.3 fixtures carry seven of the range's eight transaction shapes.
 

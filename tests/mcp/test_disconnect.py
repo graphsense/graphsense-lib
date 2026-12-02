@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 
+import anyio
 import pytest
 from fastapi import FastAPI
 from fastmcp import FastMCP
@@ -86,6 +87,17 @@ async def _reads_body_then_client_gone(scope, receive, send):
     await Request(scope, receive).body()
 
 
+async def _start_cancelled_by_disconnect(scope, receive, send):
+    """What the SDK's modern handler does when the client hangs up just as the
+    reply begins: the disconnect watcher cancels the task group that is
+    sending http.response.start, so the start never leaves."""
+    while (await receive())["type"] != "http.disconnect":
+        pass
+    with anyio.CancelScope() as cancelled:
+        cancelled.cancel()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+
 async def _silent(scope, receive, send):
     """An app bug: returns without a response, client still connected."""
     await receive()
@@ -115,6 +127,14 @@ async def test_answers_after_disconnect(caplog):
 
 async def test_base_http_middleware_does_not_raise_after_disconnect():
     app = _behind_middleware(RespondAfterDisconnect(_silent_after_disconnect))
+    sent = await _call(app)
+    assert _statuses(sent) == [CLIENT_CLOSED_REQUEST]
+
+
+async def test_response_start_cancelled_by_disconnect_is_answered():
+    """The start was handed to send() but cancelled before the
+    BaseHTTPMiddleware got it: still answered, no "No response returned"."""
+    app = _behind_middleware(RespondAfterDisconnect(_start_cancelled_by_disconnect))
     sent = await _call(app)
     assert _statuses(sent) == [CLIENT_CLOSED_REQUEST]
 

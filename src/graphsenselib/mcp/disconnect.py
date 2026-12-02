@@ -67,9 +67,14 @@ class RespondAfterDisconnect:
 
         async def watching_send(message: Message) -> None:
             nonlocal started
+            # Mark the start only once it is out. A client that hangs up just
+            # as the SDK begins its reply cancels that send: anyio's memory
+            # stream (the BaseHTTPMiddleware's send) checks for cancellation
+            # before it hands the message over, so the start is lost and the
+            # middlewares above still need our 499.
+            await send(message)
             if message["type"] == "http.response.start":
                 started = True
-            await send(message)
 
         try:
             await self.app(scope, watching_receive, watching_send)
