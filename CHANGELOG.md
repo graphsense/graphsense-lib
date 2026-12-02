@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [2.23.1] - 2026-12-02
+
+### Library
+
+#### Fixed
+- **eth delta update failed on duckdb 2.0** (`IO Error: Could not connect to server ... retry quota for '<s3 endpoint>' exhausted: requests to this host keep failing`). The delta-table reads (`DeltaTableConnector._query_blocks`) handed duckdb every file of the table and filtered the partitions only in SQL, so each query sent one HEAD and one GET per file: on a table with 2,650 partitions 5,308 S3 requests for one block. duckdb 1.5 worked through them slowly; duckdb 2.0 sends them in parallel and gives up on the host once its retry quota is used up, which hit eth (the most partitions) first. Only the files of the queried partitions are passed now (`files_of_partitions`): 10 requests for the same query, and the same rows.
+
 ## [2.23.0] - 2026-12-02
 
 ### Web API + Python client (webapi 2.22.0)
