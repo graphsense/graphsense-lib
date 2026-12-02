@@ -1,4 +1,5 @@
 import os
+import re
 from typing import Dict, Iterable, List, Tuple
 
 try:
@@ -52,6 +53,31 @@ class BinaryInterpreter:
         if not conversion_map_table:
             return df
         return from_bytes_df(df, conversion_map_table)
+
+
+_PARTITION_DIR = re.compile(r"/partition(?:=|%3D)(-?\d+)/", re.IGNORECASE)
+
+
+def files_of_partitions(files: List[str], partitions: Iterable[int]) -> List[str]:
+    """The files of ``files`` that lie in one of ``partitions`` (hive
+    directory ``partition=N``).
+
+    duckdb gets the file list, not the table, so without this every file of
+    the table is passed and the partition filter only happens in SQL. duckdb
+    2.0 sends a request per listed file before pruning: on eth (~2,650
+    partitions per table) that is thousands of parallel HEAD requests, which
+    exhausted its per-host retry quota ("requests to this host keep
+    failing"). Files without a partition directory are always kept, and if
+    nothing matches the full list is returned, so the result never changes,
+    only how many files duckdb opens.
+    """
+    wanted = {int(p) for p in partitions}
+    kept = []
+    for f in files:
+        m = _PARTITION_DIR.search(f)
+        if m is None or int(m.group(1)) in wanted:
+            kept.append(f)
+    return kept or list(files)
 
 
 class DeltaTableConnector:
@@ -218,6 +244,7 @@ class DeltaTableConnector:
             partitions = {block_id // partitionsize for block_id in block_ids}
         if partitions is None:
             raise ValueError("Pass block_ids or partitions.")
+        table_files = files_of_partitions(table_files, partitions)
         where = f"WHERE partition IN {self.iterable_to_str(sorted(partitions))}"
         if block_ids is not None:
             where += f" AND block_id IN {self.iterable_to_str(block_ids)}"

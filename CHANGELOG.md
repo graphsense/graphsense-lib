@@ -10,15 +10,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
-## [Unreleased]
+## [2.23.1] - 2026-12-02
 
-### Web API + Python client
+### Library
+
+#### Fixed
+- **eth delta update failed on duckdb 2.0** (`IO Error: Could not connect to server ... retry quota for '<s3 endpoint>' exhausted: requests to this host keep failing`). The delta-table reads (`DeltaTableConnector._query_blocks`) handed duckdb every file of the table and filtered the partitions only in SQL, so each query sent one HEAD and one GET per file: on a table with 2,650 partitions 5,308 S3 requests for one block. duckdb 1.5 worked through them slowly; duckdb 2.0 sends them in parallel and gives up on the host once its retry quota is used up, which hit eth (the most partitions) first. Only the files of the queried partitions are passed now (`files_of_partitions`): 10 requests for the same query, and the same rows.
+
+## [2.23.0] - 2026-12-02
+
+### Web API + Python client (webapi 2.22.0)
 
 #### Added
 - **`is_possible_service` on cluster responses** (`GET /{currency}/clusters/{cluster}`, `GET /{currency}/addresses/{address}/cluster`, embedded neighbor clusters, bulk). The same structural judgment as on address responses, from the same functions: on UTXO networks more than 100 addresses or an in/out degree above 7500, on account networks (where the cluster is the address) the address rules including the tx rate. An address and its cluster now always agree, so a client that loads only clusters no longer needs its own copy of the thresholds. Computed from the cluster row the response is built from: no extra database reads. Absent from older servers and from external backends.
+- **`token_currency` takes several comma-separated assets** (e.g. `ETH,USDT`, case-insensitive) on the tx lists and links of addresses and clusters and on tx flows; the MCP `list_txs_for` tool takes the same. One asset behaves as before. An empty value now means no filter. In links, the counterparty side stays restricted to the requested assets, so the native asset is read there only when it was requested.
 
 #### Fixed
 - **An MCP client hanging up just as the server starts its reply no longer logs `RuntimeError: No response returned.`** The `/mcp` mount counted the reply as started before it was out. When the disconnect cancelled that send, the start was lost and the mount did not send its 499. It now counts the start only once it is out, and answers this case like the others: an empty 499 and one WARNING (`mcp/disconnect.py`).
+
+### Library
+
+#### Changed
+- **Dependency updates, four of them major versions:** duckdb 2.0, pyarrow 26, gunicorn 27 and python-dateutil 4.0; also deltalake 1.7, fastmcp 4.2 (now the minimum for the `mcp` extra) and new base image digests in the Dockerfile.
 
 ## [2.22.1] - 2026-12-02
 
