@@ -1,4 +1,5 @@
 import logging
+import os
 import signal
 import threading
 from contextlib import contextmanager
@@ -10,6 +11,7 @@ SHUTDOWN_SIGNAL_CNT = 0
 # Handlers in force before register_ctrlc_shutdown_handler, put back by
 # unregister_ctrlc_shutdown_handler.
 _PREVIOUS_HANDLERS = {}
+_AT_FORK_REGISTERED = False
 
 
 def _interrupt_on_sigterm(signum, frame):
@@ -26,9 +28,32 @@ def install_sigterm_as_interrupt():
     network stayed blocked until someone ran redis-cli DEL. As an exception the
     stop unwinds and the lock is released. A no-op outside the main thread,
     where signal.signal is not allowed.
+
+    Forked children (multiprocessing.Pool workers) get SIG_DFL back, see
+    _default_sigterm_in_forked_child.
     """
+    global _AT_FORK_REGISTERED
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
+        if not _AT_FORK_REGISTERED:
+            os.register_at_fork(after_in_child=_default_sigterm_in_forked_child)
+            _AT_FORK_REGISTERED = True
+
+
+def _default_sigterm_in_forked_child():
+    """Undo install_sigterm_as_interrupt in a forked child, right at fork.
+
+    Leaving a `with Pool()` block calls terminate(), which SIGTERMs workers
+    that are still waiting for the task queue. With the inherited handler each
+    one died with a "KeyboardInterrupt: Received SIGTERM" traceback, which
+    reads like a failure in the logs. The handler exists so the process that
+    holds a lock unwinds and releases it; a child holds none, and unwinding
+    the parent's frames in a child could release the parent's lock. A Pool
+    initializer would be too late: a pool closed right away (a repo with no
+    tagpacks) signals workers that have not run it yet.
+    """
+    if signal.getsignal(signal.SIGTERM) is _interrupt_on_sigterm:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def shutdown_handler(signum, frame):

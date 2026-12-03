@@ -49,3 +49,39 @@ def test_sigterm_handling_around_graceful_sections():
         "restored True",
         "interrupted again",
     ]
+
+
+# Leaving `with Pool()` calls terminate(), which SIGTERMs workers still waiting
+# for the task queue. With the inherited interrupt handler each printed a
+# "KeyboardInterrupt: Received SIGTERM" traceback. Closing a fresh pool at once
+# (a repo with no tagpacks) hits that window reliably enough to show it.
+POOL_SCRIPT = textwrap.dedent(
+    """
+    import signal
+    from multiprocessing import get_context
+    from graphsenselib.utils import signals
+
+    signals.install_sigterm_as_interrupt()
+
+    exitcodes = set()
+    for _ in range(40):
+        pool = get_context("fork").Pool(processes=6)
+        workers = list(pool._pool)
+        pool.terminate()
+        pool.join()
+        exitcodes.update(w.exitcode for w in workers)
+    # SIG_DFL: -SIGTERM (or 0 if it got the sentinel first); 1: the traceback
+    print("exit 1" if 1 in exitcodes else "no exit 1")
+    print(signal.getsignal(signal.SIGTERM) is signals._interrupt_on_sigterm)
+    """
+)
+
+
+def test_forked_pool_workers_die_quietly_on_terminate():
+    out = subprocess.run(
+        [sys.executable, "-c", POOL_SCRIPT], capture_output=True, text=True, timeout=120
+    )
+    assert out.returncode == 0, out.stderr
+    assert "Received SIGTERM" not in out.stderr, out.stderr
+    assert "Traceback" not in out.stderr, out.stderr
+    assert out.stdout.split("\n")[:-1] == ["no exit 1", "True"]
