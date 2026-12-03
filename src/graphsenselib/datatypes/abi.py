@@ -681,6 +681,19 @@ log_signatures = {
             "tags": ["1inch", "limit-order", "fill", "swap"],
         }
     ],
+    # UniswapX reactors, one per filled order
+    "0x78ad7ec0e9f89e74012afa58738b6b661c024cb0fd185ee2f616c0a28924bd66": [
+        {
+            "name": "Fill",
+            "inputs": [
+                {"name": "orderHash", "type": "bytes32", "indexed": True},
+                {"name": "filler", "type": "address", "indexed": True},
+                {"name": "swapper", "type": "address", "indexed": True},
+                {"name": "nonce", "type": "uint256", "indexed": False},
+            ],
+            "tags": ["uniswapx", "fill", "swap"],
+        }
+    ],
     "0xaeef64b7687b985665b6620c7fa271b6f051a3fbe2bfc366fb9c964602eb6d26": [  # you find this at the receiving side of the bridge
         {
             "name": "BurnCompleted",

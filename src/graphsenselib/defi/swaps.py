@@ -63,13 +63,22 @@ swap_function_signatures = {
 }
 
 
-def get_named_swapper(parsed_input: Optional[Dict[str, Any]]) -> Optional[str]:
-    """The address that the tx itself names as the one that swaps, if any.
+def get_named_swapper(
+    dlogs: List[Dict[str, Any]], parsed_input: Optional[Dict[str, Any]]
+) -> Optional[str]:
+    """The address that the tx itself names as the one that swaps, if it
+    names exactly one.
 
-    A relayer sends a 0x meta transaction for the user that signed it."""
+    A relayer sends a 0x meta transaction for the user that signed it. A
+    filler sends the fill of a UniswapX order for the swapper of the order."""
+    swappers = {
+        dlog["parameters"]["swapper"]
+        for dlog in dlogs
+        if dlog["name"] == "Fill" and "uniswapx" in dlog["log_def"]["tags"]
+    }
     if parsed_input is not None and parsed_input["name"] == "executeMetaTxn":
-        return parsed_input["parameters"]["msgSender"]
-    return None
+        swappers.add(parsed_input["parameters"]["msgSender"])
+    return swappers.pop() if len(swappers) == 1 else None
 
 
 @dataclass
@@ -768,7 +777,11 @@ def get_swap_from_decoded_logs(
     if strategy == SwapStrategy.SWAP:
         swaps += [
             handle_general_swap(
-                dlogs, logs_raw, traces, visualize, get_named_swapper(parsed_input)
+                dlogs,
+                logs_raw,
+                traces,
+                visualize,
+                get_named_swapper(dlogs, parsed_input),
             )
         ]
     elif strategy == SwapStrategy.COW_SETTLEMENT:
