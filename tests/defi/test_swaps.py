@@ -4,6 +4,10 @@ from eth_utils import keccak
 from graphsenselib.datatypes.abi import decode_logs_dict
 from graphsenselib.defi.models import Trace
 from graphsenselib.defi.swaps import get_swap_from_decoded_logs
+from graphsenselib.utils.function_call_parser import (
+    function_signatures,
+    parse_function_call,
+)
 
 
 def test_1inch_eth_to_token_swap_is_detected_from_call_and_flows():
@@ -134,6 +138,7 @@ POOL = "0x" + "cc" * 20
 RELAYER = "0x" + "dd" * 20
 MAKER = "0x" + "ee" * 20
 RESOLVER = "0x" + "ef" * 20
+SETTLER = "0x" + "5e" * 20
 TOKEN_A = "0x" + "a0" * 20
 TOKEN_B = "0x" + "b0" * 20
 
@@ -170,6 +175,12 @@ def call(trace_index, sender, receiver, value=0, trace_address=""):
         trace_index=trace_index,
         trace_address=trace_address,
     )
+
+
+def function_call(name, types, values):
+    """The input of a tx that calls the function with these values."""
+    selector = keccak(text=f"{name}({','.join(types)})")[:4]
+    return selector + abi_encode(list(types), list(values))
 
 
 def detect(logs_raw, traces, transaction_input=None):
@@ -273,3 +284,42 @@ def test_1inch_limit_order_fill_is_detected():
     assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
     assert swaps[0].fromPayment.endswith("_T11")
     assert swaps[0].toPayment.endswith("_T12")
+
+
+def test_0x_allowance_holder_call_marks_a_swap():
+    """A swap of the 0x Settler, entered through the AllowanceHolder (exec).
+    The Settler fills from any liquidity source, whether its events are known
+    or not, so the call itself marks the swap."""
+    logs = [
+        transfer(10, TOKEN_A, USER, SETTLER, 1000),
+        transfer(11, TOKEN_A, SETTLER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, SETTLER, 998),
+        transfer(13, TOKEN_B, SETTLER, USER, 998),
+    ]
+    tx_input = function_call(
+        "exec",
+        ("address", "address", "uint256", "address", "bytes"),
+        (SETTLER, TOKEN_A, 1000, SETTLER, b"\x01"),
+    )
+
+    swaps = detect(logs, [call(0, USER, ROUTER)], tx_input)
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T10")
+    assert swaps[0].toPayment.endswith("_T13")
+
+
+def test_a_call_that_only_marks_a_swap_is_not_parsed_for_the_tx_endpoints():
+    """The tx endpoints decode the input with function_signatures. The calls
+    that only mark a swap are not in that table, so their answers stay as
+    they are."""
+    tx_input = function_call(
+        "exec",
+        ("address", "address", "uint256", "address", "bytes"),
+        (SETTLER, TOKEN_A, 1000, SETTLER, b"\x01"),
+    )
+
+    assert parse_function_call(tx_input, function_signatures) is None

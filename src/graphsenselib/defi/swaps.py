@@ -29,6 +29,26 @@ from graphsenselib.utils.function_call_parser import (
     parse_function_call,
 )
 
+# Calls that mark a swap of an aggregator whose fills do not all emit an event
+# of log_signatures. They are kept out of function_signatures: that table also
+# decodes the input that the tx endpoints show, which must not change here.
+swap_function_signatures = {
+    **function_signatures,
+    "0x2213bc0b": [  # 0x AllowanceHolder exec(...), the entry to the 0x Settler
+        {
+            "name": "exec",
+            "inputs": [
+                {"name": "operator", "type": "address"},
+                {"name": "token", "type": "address"},
+                {"name": "amount", "type": "uint256"},
+                {"name": "target", "type": "address"},
+                {"name": "data", "type": "bytes"},
+            ],
+            "tags": ["swap", "0x"],
+        }
+    ],
+}
+
 
 @dataclass
 class AssetFlow:
@@ -698,7 +718,7 @@ def get_swap_from_decoded_logs(
     logs_raw = list(logs_raw_sorted)
 
     # Determine strategy
-    parsed_input = parse_function_call(transaction_input, function_signatures)
+    parsed_input = parse_function_call(transaction_input, swap_function_signatures)
     strategy = get_swap_strategy_from_decoded_logs(
         dlogs, parsed_input, cow_protocol=cow_protocol
     )
