@@ -47,6 +47,7 @@ class _TagStore:
 
     def insert_cluster_mappings(self, clusters, fresh=False):
         self.log.append(("insert", fresh, len(clusters)))
+        return (len(clusters), 0)
 
 
 class _GraphSense:
@@ -93,7 +94,7 @@ def fakes(monkeypatch):
 def test_a_clean_batch_closes_both_connections(fakes):
     assert tp_cli.insert_cluster_mapping_wp("BTC", {}, ARGS, BATCH, False) == (
         "BTC",
-        2,
+        {"resolved": 2, "new": 2, "changed": 0},
     )
     assert fakes == [("insert", False, 2), "cassandra closed", "pg closed"]
 
@@ -102,7 +103,7 @@ def test_a_transient_failure_is_retried(fakes):
     _GraphSense.failures_left = 1
     assert tp_cli.insert_cluster_mapping_wp("BTC", {}, ARGS, BATCH, False) == (
         "BTC",
-        2,
+        {"resolved": 2, "new": 2, "changed": 0},
     )
     # the failed attempt closed its connections too
     assert fakes.count("cassandra closed") == 2 and fakes.count("pg closed") == 2

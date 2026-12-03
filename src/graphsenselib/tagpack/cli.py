@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import traceback
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import Pool, cpu_count
 
@@ -2044,10 +2045,11 @@ def _insert_cluster_mapping_batch(network, ks_mapping, args, batch, fresh):
                 "At least one of the configured keyspaces"
                 f" for network {network} does not exist."
             )
-            return (network, 0)
+            return (network, {})
         clusters = gs.get_address_clusters(batch, network, fresh=False)
         clusters["network"] = network
-        tagstore.insert_cluster_mappings(clusters, fresh=False)
+        new, changed = tagstore.insert_cluster_mappings(clusters, fresh=False)
+        counts = {"resolved": len(clusters), "new": new, "changed": changed}
         if fresh:
             # Dual-write during migration: fresh-marked networks map the same
             # addresses against the fresh membership into the *_v2 relations,
@@ -2055,8 +2057,13 @@ def _insert_cluster_mapping_batch(network, ks_mapping, args, batch, fresh):
             # current until the legacy cluster tables are retired.
             fresh_clusters = gs.get_address_clusters(batch, network, fresh=True)
             fresh_clusters["network"] = network
-            tagstore.insert_cluster_mappings(fresh_clusters, fresh=True)
-        return (network, len(clusters))
+            new, changed = tagstore.insert_cluster_mappings(fresh_clusters, fresh=True)
+            counts.update(
+                fresh_resolved=len(fresh_clusters),
+                fresh_new=new,
+                fresh_changed=changed,
+            )
+        return (network, counts)
     finally:
         # Shut the Cassandra session down here, not at process exit: a
         # worker that ended with requests in flight logged "cannot schedule
@@ -2217,13 +2224,23 @@ def insert_cluster_mapping(
     with Pool(processes=nr_workers, maxtasksperchild=1) as pool:
         processed_workpackages = pool.starmap(insert_cluster_mapping_wp, workpackages)
 
-    processed_networks = {network for network, _ in processed_workpackages}
+    # Per network and regime: the addresses the graph datastore resolved, and
+    # how many of their mappings were new or differed from the stored ones.
+    totals = {}
+    for network, counts in processed_workpackages:
+        totals.setdefault(network, Counter()).update(counts)
+    processed_networks = set(totals)
 
-    for pc in processed_networks:
-        mappings_count = sum(
-            [items for network, items in processed_workpackages if network == pc]
+    for network, c in sorted(totals.items()):
+        logger.info(
+            f"{network} cluster mappings: {c['resolved']} resolved, "
+            f"{c['new']} new, {c['changed']} changed"
         )
-        logger.info(f"INSERTED/UPDATED {mappings_count} {pc} cluster mappings")
+        if network in fresh_networks:
+            logger.info(
+                f"{network} fresh cluster mappings: {c['fresh_resolved']} resolved, "
+                f"{c['fresh_new']} new, {c['fresh_changed']} changed"
+            )
 
     tagstore.finish_mappings_update(networks)
     duration = round(time.time() - t0, 2)

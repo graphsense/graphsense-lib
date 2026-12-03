@@ -841,27 +841,47 @@ class TagStore(object):
 
     @auto_commit
     def insert_cluster_mappings(self, clusters, fresh=False):
-        if not clusters.empty:
-            q = f"INSERT INTO {_acm_table(fresh)} (address, network, \
-                gs_cluster_id , gs_cluster_def_addr , gs_cluster_no_addr) \
-                VALUES (%s, %s, %s, %s, %s) ON CONFLICT (network, address) \
-                DO UPDATE SET gs_cluster_id = EXCLUDED.gs_cluster_id, \
-                gs_cluster_def_addr = EXCLUDED.gs_cluster_def_addr, \
-                gs_cluster_no_addr = EXCLUDED.gs_cluster_no_addr"
+        """Store the cluster mapping of a batch of addresses.
 
-            cols = [
-                "address",
-                "network",
-                "cluster_id",
-                "cluster_defining_address",
-                "no_addresses",
-            ]
-            data = [
-                tuple(_normalize_db_value(v) for v in row)
-                for row in clusters[cols].itertuples(index=False, name=None)
-            ]
-
-            execute_batch(self.cursor, q, data)
+        Returns ``(new, changed)``: the rows inserted and the rows whose
+        stored mapping differed. A row that is already stored with the same
+        values is left alone; rewriting it would only add a dead row and WAL,
+        and on a full rerun that is nearly every row.
+        """
+        if clusters.empty:
+            return (0, 0)
+        cols = [
+            "address",
+            "network",
+            "cluster_id",
+            "cluster_defining_address",
+            "no_addresses",
+        ]
+        # One statement must not touch an address twice; the last row wins,
+        # as it did when every row was its own statement.
+        rows = clusters[cols].drop_duplicates(["network", "address"], keep="last")
+        data = [
+            tuple(_normalize_db_value(v) for v in row)
+            for row in rows.itertuples(index=False, name=None)
+        ]
+        # xmax is 0 for a row this statement inserted and set for one it
+        # updated; rows the WHERE left alone are not returned at all.
+        q = f"""
+            INSERT INTO {_acm_table(fresh)} AS m (address, network,
+                gs_cluster_id, gs_cluster_def_addr, gs_cluster_no_addr)
+            VALUES %s
+            ON CONFLICT (network, address) DO UPDATE SET
+                gs_cluster_id = EXCLUDED.gs_cluster_id,
+                gs_cluster_def_addr = EXCLUDED.gs_cluster_def_addr,
+                gs_cluster_no_addr = EXCLUDED.gs_cluster_no_addr
+            WHERE (m.gs_cluster_id, m.gs_cluster_def_addr, m.gs_cluster_no_addr)
+                IS DISTINCT FROM (EXCLUDED.gs_cluster_id,
+                    EXCLUDED.gs_cluster_def_addr, EXCLUDED.gs_cluster_no_addr)
+            RETURNING (xmax = 0)
+        """
+        written = execute_values(self.cursor, q, data, page_size=1000, fetch=True)
+        new = sum(1 for (inserted,) in written if inserted)
+        return (new, len(written) - new)
 
     @auto_commit
     def finish_mappings_update(self, keys):
