@@ -901,8 +901,8 @@ class TagStore(object):
 
         Returns ``(new, changed)``: the rows inserted and the rows whose
         stored mapping differed. A row that is already stored with the same
-        values is left alone; rewriting it would only add a dead row and WAL,
-        and on a full rerun that is nearly every row.
+        values is only read; rewriting it would add a dead row and WAL, and
+        on a full rerun that is nearly every row.
 
         A legacy mapping without a cluster size is not finished: its address
         loses the ``is_mapped`` flag, so runs that map only what is not
@@ -924,12 +924,30 @@ class TagStore(object):
             tuple(_normalize_db_value(v) for v in row)
             for row in rows.itertuples(index=False, name=None)
         ]
-        # xmax is 0 for a row this statement inserted and set for one it
-        # updated; rows the WHERE left alone are not returned at all.
+        # The join drops the rows that are stored with the same values before
+        # they reach the INSERT: ON CONFLICT locks every stored row it meets,
+        # also one that its WHERE then leaves alone, and each lock is a WAL
+        # record and a dirty page. xmax is 0 for a row this statement
+        # inserted and set for one it updated.
+        table = _acm_table(fresh)
         q = f"""
-            INSERT INTO {_acm_table(fresh)} AS m (address, network,
+            INSERT INTO {table} AS m (address, network,
                 gs_cluster_id, gs_cluster_def_addr, gs_cluster_no_addr)
-            VALUES %s
+            SELECT v.address, v.network, v.gs_cluster_id, v.gs_cluster_def_addr,
+                v.gs_cluster_no_addr
+            FROM (
+                SELECT address, network, gs_cluster_id::integer,
+                    gs_cluster_def_addr, gs_cluster_no_addr::integer
+                FROM (VALUES %s) AS given (address, network, gs_cluster_id,
+                    gs_cluster_def_addr, gs_cluster_no_addr)
+            ) v
+            LEFT JOIN {table} stored
+                ON stored.network = v.network AND stored.address = v.address
+            WHERE stored.address IS NULL
+                OR (stored.gs_cluster_id, stored.gs_cluster_def_addr,
+                    stored.gs_cluster_no_addr)
+                IS DISTINCT FROM (v.gs_cluster_id, v.gs_cluster_def_addr,
+                    v.gs_cluster_no_addr)
             ON CONFLICT (network, address) DO UPDATE SET
                 gs_cluster_id = EXCLUDED.gs_cluster_id,
                 gs_cluster_def_addr = EXCLUDED.gs_cluster_def_addr,

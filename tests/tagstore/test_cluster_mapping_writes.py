@@ -98,6 +98,27 @@ def test_unchanged_rows_are_not_written_again(store):
     assert _stored(store) == before
 
 
+def _row_locks(store, table):
+    """address -> xmax: 0 unless a transaction updated or locked the row."""
+    store.cursor.execute(f"SELECT address, xmax::text FROM {table} ORDER BY address")
+    locks = dict(store.cursor.fetchall())
+    store.conn.commit()
+    return locks
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_unchanged_rows_are_not_locked(store, fresh):
+    # An upsert locks every stored row it conflicts with, also when its
+    # condition then leaves the row alone: a WAL record and a dirty page per
+    # row. A row that is stored with the same values must not reach it.
+    table = "address_cluster_mapping_v2" if fresh else "address_cluster_mapping"
+    store.insert_cluster_mappings(_clusters(ROWS), fresh=fresh)
+
+    assert store.insert_cluster_mappings(_clusters(ROWS), fresh=fresh) == (0, 0)
+
+    assert _row_locks(store, table) == {"a1": "0", "a2": "0", "a3": "0"}
+
+
 def test_changed_rows_are_counted_and_stored(store):
     store.insert_cluster_mappings(_clusters(ROWS))
     before = _stored(store)
