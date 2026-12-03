@@ -268,12 +268,20 @@ def _add(store, network, address, is_mapped):
     store.conn.commit()
 
 
+def _map(store, network, rows):
+    store.insert_cluster_mappings(
+        _clusters([(a, cid, size, a) for a, cid, size in rows], network=network)
+    )
+
+
 def test_addresses_to_map_are_the_unmapped_ones_and_whole_networks_on_request(store):
     _add(store, "BTC", "b1", True)
     _add(store, "BTC", "b2", False)
     _add(store, "ETH", "e1", True)
     _add(store, "ETH", "e2", False)
     _add(store, "BSC", "s1", False)  # not among the networks of the run
+    _map(store, "BTC", [("b1", 7, 3)])
+    _map(store, "ETH", [("e1", 1, 1)])
 
     rows = set(store.get_addresses_to_map(["BTC", "ETH"], ["BTC"]))
 
@@ -283,14 +291,31 @@ def test_addresses_to_map_are_the_unmapped_ones_and_whole_networks_on_request(st
 def test_addresses_to_map_without_a_whole_network(store):
     _add(store, "BTC", "b1", True)
     _add(store, "BTC", "b2", False)
+    _map(store, "BTC", [("b1", 7, 3)])
 
     assert list(store.get_addresses_to_map(["BTC"], [])) == [("b2", "BTC", False)]
 
 
-def _map(store, network, rows):
-    store.insert_cluster_mappings(
-        _clusters([(a, cid, size, a) for a, cid, size in rows], network=network)
+def test_addresses_to_map_go_by_the_stored_mapping_and_not_by_the_flag(store):
+    # Versions that set the flag of every address of a mapped network left
+    # flags without a finished mapping behind, and no run clears a flag.
+    _add(store, "ETH", "e_flagged", True)  # no mapping
+    _add(store, "ETH", "e_no_size", False)
+    _add(store, "ETH", "e_not_flagged", False)  # mapped by a run that did not end
+    _add(store, "BTC", "b_flagged", True)  # no mapping, in a whole network
+    _map(store, "ETH", [("e_no_size", 5, None), ("e_not_flagged", 6, 1)])
+    store.cursor.execute(
+        "UPDATE address SET is_mapped = true WHERE address = 'e_no_size'"
     )
+    store.conn.commit()
+
+    rows = set(store.get_addresses_to_map(["BTC", "ETH"], ["BTC"]))
+
+    assert rows == {
+        ("e_flagged", "ETH", False),
+        ("e_no_size", "ETH", False),
+        ("b_flagged", "BTC", False),
+    }
 
 
 def test_a_random_sample_spreads_over_the_stored_mappings_of_one_network(store):

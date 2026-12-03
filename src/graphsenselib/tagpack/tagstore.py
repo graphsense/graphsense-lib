@@ -767,12 +767,25 @@ class TagStore(object):
         """Addresses for a run that looks up again only what can change.
 
         Of ``networks``: every address of ``full_networks`` and, of the
-        others, the addresses without a finished mapping. Yields
-        ``(address, network, is_mapped)``.
+        others, the addresses without a finished legacy mapping. Yields
+        ``(address, network, has_legacy_mapping)``.
+
+        Whether an address has a legacy mapping with a cluster size is read
+        from the mapping table and not from ``address.is_mapped``: earlier
+        versions set that flag also for an address whose mapping was missing
+        or had no size, and no run clears it.
         """
         self.cursor.execute(
-            "SELECT address, network, is_mapped FROM address "
-            "WHERE network = ANY(%s) AND (NOT is_mapped OR network = ANY(%s))",
+            """
+            SELECT a.address, a.network, m.address IS NOT NULL
+            FROM address a
+            LEFT JOIN address_cluster_mapping m
+                ON m.network = a.network
+                AND m.address = a.address
+                AND m.gs_cluster_no_addr IS NOT NULL
+            WHERE a.network = ANY(%s)
+                AND (m.address IS NULL OR a.network = ANY(%s))
+            """,
             (list(networks), list(full_networks)),
         )
         for record in self.cursor:

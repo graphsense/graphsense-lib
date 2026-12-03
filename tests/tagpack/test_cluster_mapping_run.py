@@ -35,9 +35,11 @@ class _Store:
                 yield (address, network)
 
     def get_addresses_to_map(self, networks, full_networks):
-        for (network, address), is_mapped in self.addresses.items():
-            if network in networks and (not is_mapped or network in full_networks):
-                yield (address, network, is_mapped)
+        for network, address in self.addresses:
+            _, size = self.mappings[False].get((network, address), (None, None))
+            mapped = size is not None
+            if network in networks and (not mapped or network in full_networks):
+                yield (address, network, mapped)
 
     def get_cluster_mapping_random_sample(self, network, limit):
         rows = [

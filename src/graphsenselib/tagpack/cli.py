@@ -2080,7 +2080,7 @@ def _insert_cluster_mapping_batch(
             return (network, {})
         # Without a legacy rerun only the addresses that have no legacy
         # mapping yet are looked up there (the batch then says which).
-        to_map = batch if legacy_rerun else batch[~batch["is_mapped"]]
+        to_map = batch if legacy_rerun else batch[~batch["has_legacy_mapping"]]
         counts = {"resolved": 0, "new": 0, "changed": 0}
         if not to_map.empty:
             clusters = gs.get_address_clusters(to_map, network, fresh=False)
@@ -2308,7 +2308,7 @@ def insert_cluster_mapping(
             tagstore.get_addresses_to_map(
                 list(networks), sorted(fresh_networks | legacy_rerun_networks)
             ),
-            columns=["address", "network", "is_mapped"],
+            columns=["address", "network", "has_legacy_mapping"],
         )
     else:
         legacy_rerun_networks = set(networks)
