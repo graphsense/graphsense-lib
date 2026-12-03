@@ -466,6 +466,42 @@ trigger a rerun, so a periodic unconditional `--rerun-cluster-mapping-with-env`
 `--rerun-cluster-mapping-with-env` and `--run-cluster-mapping-with-env` flags
 are unchanged and still bypass the staleness check.
 
+#### Rerun of the fresh clustering only
+
+A full rerun looks every tagged address up again, but most mappings cannot
+change. In the legacy clustering a cluster keeps its id and its size until
+its keyspace is rebuilt, and on account-model networks (`ETH`/`TRX`) an
+address is its own cluster. Only the fresh clustering merges clusters as the
+chain grows.
+
+`--cluster-rerun-fresh-only` (on `sync`) and `--update-fresh-only` (on
+`tagstore insert-cluster-mappings`) narrow a rerun to that part:
+
+    graphsense-cli tagpack-tool sync \
+        --rerun-cluster-mapping-with-env <env> \
+        --cluster-rerun-fresh-only
+
+    graphsense-cli tagpack-tool tagstore insert-cluster-mappings \
+        --use-gs-lib-config-env <env> \
+        --update --update-fresh-only
+
+Every address of a network with fresh clustering is looked up again there.
+In the legacy clustering and on account-model networks only the addresses
+without a mapping are looked up. The run loads only the addresses it looks
+up, so it also needs less memory.
+
+Before it loads the addresses, the run compares a random sample of the stored
+mappings of each network (`--cluster-staleness-sample-size` /
+`--staleness-sample-size`, default 2000) with the graph datastore. If one
+sampled mapping has another cluster id or size, the network is mapped again in
+full in the same run. The sample is a safety net, not a proof: after a
+rebuild of a keyspace, run once without the flag.
+
+To see if the flag is safe for a tagstore, read the log of a full rerun
+first. It reports per network and clustering how many mappings were new and
+how many changed; the legacy clustering and the account-model networks must
+report `0 changed`.
+
 ### Remove duplicate tags
 
 Different tagpacks may contain identical tags - the same label and source for a particular address.

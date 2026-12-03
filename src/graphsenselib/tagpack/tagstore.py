@@ -763,6 +763,21 @@ class TagStore(object):
         for record in self.cursor:
             yield record
 
+    def get_addresses_to_map(self, networks, full_networks):
+        """Addresses for a run that looks up again only what can change.
+
+        Of ``networks``: every address of ``full_networks`` and, of the
+        others, the addresses without a finished mapping. Yields
+        ``(address, network, is_mapped)``.
+        """
+        self.cursor.execute(
+            "SELECT address, network, is_mapped FROM address "
+            "WHERE network = ANY(%s) AND (NOT is_mapped OR network = ANY(%s))",
+            (list(networks), list(full_networks)),
+        )
+        for record in self.cursor:
+            yield record
+
     def cluster_mapping_table_exists(self, fresh=False):
         """Whether the regime's mapping table exists.
 
@@ -813,6 +828,47 @@ class TagStore(object):
                 ") sub WHERE rn <= %s"
             )
             self.cursor.execute(q, (limit_per_network,))
+        return self.cursor.fetchall()
+
+    def get_cluster_mapping_random_sample(self, network, limit):
+        """Up to ``limit`` stored legacy mappings of a network, at random.
+
+        Returns rows of (address, gs_cluster_id, gs_cluster_no_addr). Each
+        draw is a random cluster id between the lowest and the highest stored
+        one and takes the next stored mapping from there, through the
+        (network, gs_cluster_id) index: a few index reads per draw, however
+        large the table is. So a cluster gives one address at most, and a
+        cluster after a gap in the ids is drawn more often; good enough to
+        notice that the ids or sizes of a network have moved. Mappings without
+        a size are left out.
+        """
+        self.cursor.execute(
+            """
+            WITH bounds AS (
+                SELECT min(gs_cluster_id)::bigint AS lo,
+                    max(gs_cluster_id)::bigint AS hi
+                FROM address_cluster_mapping
+                WHERE network = %(network)s
+            ),
+            draws AS (
+                SELECT (lo + floor(random() * (hi - lo + 1)))::bigint AS start_id
+                FROM bounds, generate_series(1, %(limit)s)
+                WHERE lo IS NOT NULL
+            )
+            SELECT DISTINCT m.address, m.gs_cluster_id, m.gs_cluster_no_addr
+            FROM draws d
+            CROSS JOIN LATERAL (
+                SELECT address, gs_cluster_id, gs_cluster_no_addr
+                FROM address_cluster_mapping
+                WHERE network = %(network)s
+                    AND gs_cluster_id >= d.start_id
+                    AND gs_cluster_no_addr IS NOT NULL
+                ORDER BY gs_cluster_id
+                LIMIT 1
+            ) m
+            """,
+            {"network": network, "limit": limit},
+        )
         return self.cursor.fetchall()
 
     def get_tagstore_composition(self, by_network=False):

@@ -1,0 +1,198 @@
+"""Options of the cluster mapping on the command line: `tagstore
+insert-cluster-mappings` and the mapping step of `sync`.
+
+DB-free: the mapping run and the sync steps are recorded, not executed.
+"""
+
+import inspect
+
+import click
+import pytest
+from click.testing import CliRunner
+
+pytest.importorskip("yaml_include", reason="PyYAML is required for tagpack tests")
+
+from graphsenselib.tagpack import cli as tp_cli
+
+_RUN_SIGNATURE = inspect.signature(tp_cli.insert_cluster_mapping)
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    """The arguments of every mapping run the command starts, by name."""
+    calls = []
+
+    def record(*args, **kwargs):
+        bound = _RUN_SIGNATURE.bind(*args, **kwargs)
+        bound.apply_defaults()
+        calls.append(bound.arguments)
+
+    monkeypatch.setattr(tp_cli, "insert_cluster_mapping", record)
+    return calls
+
+
+def _stale(monkeypatch, rate):
+    monkeypatch.setattr(
+        tp_cli,
+        "check_cluster_mapping_staleness",
+        lambda **k: (rate, {"BTC": {"diverged": 0, "checked": 1, "rate": rate}}),
+    )
+
+
+def _insert_cluster_mappings(*options):
+    return CliRunner().invoke(
+        tp_cli.cli,
+        ["tagstore", "insert-cluster-mappings", "-u", "postgresql://x", *options],
+    )
+
+
+def test_update_looks_everything_up_again_by_default(runs):
+    result = _insert_cluster_mappings("--update")
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is True
+    assert runs[0]["fresh_only"] is False
+
+
+def test_update_fresh_only_narrows_an_update(runs):
+    result = _insert_cluster_mappings(
+        "--update", "--update-fresh-only", "--staleness-sample-size", "50"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is True
+    assert runs[0]["fresh_only"] is True
+    assert runs[0]["sample_size"] == 50
+
+
+def test_update_fresh_only_alone_is_a_usage_error(runs):
+    result = _insert_cluster_mappings("--update-fresh-only")
+
+    assert result.exit_code == 2
+    assert "needs --update or --auto-rerun-if-stale" in result.output
+    assert runs == []
+
+
+@pytest.mark.parametrize("rate, updates", [(0.5, True), (0.0, False)])
+def test_update_fresh_only_narrows_the_update_a_stale_sample_starts(
+    runs, monkeypatch, rate, updates
+):
+    _stale(monkeypatch, rate)
+
+    result = _insert_cluster_mappings("--auto-rerun-if-stale", "--update-fresh-only")
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is updates
+    assert runs[0]["fresh_only"] is updates
+
+
+# --- sync --------------------------------------------------------------------
+
+
+@pytest.fixture
+def mapping_step(monkeypatch):
+    """The options `sync` gives its cluster mapping step."""
+    steps = []
+
+    def invoke(self, callback, *args, **kwargs):
+        if callback is tp_cli.insert_cluster_mappings:
+            steps.append(kwargs)
+
+    monkeypatch.setattr(click.Context, "invoke", invoke)
+    monkeypatch.setattr(tp_cli, "calc_quality_measures", lambda *a, **k: None)
+    return steps
+
+
+def _sync_impl(tmp_path, **options):
+    repos = tmp_path / "repos.txt"
+    repos.write_text("")
+    kwargs = dict(
+        run_cluster_mapping_with_env=None,
+        rerun_cluster_mapping_with_env=None,
+        auto_rerun_cluster_mapping_with_env=None,
+    )
+    kwargs.update(options)
+    tp_cli._sync_impl(
+        repos=str(repos),
+        force=False,
+        url="postgresql://unused",
+        cluster_staleness_sample_size=10,
+        cluster_staleness_threshold=0.05,
+        n_workers=1,
+        no_validation=True,
+        dont_update_quality_metrics=False,
+        repo_cache_dir=str(tmp_path / "cache"),
+        **kwargs,
+    )
+
+
+def test_sync_reruns_everything_by_default(tmp_path, mapping_step):
+    _sync_impl(tmp_path, rerun_cluster_mapping_with_env="prod")
+
+    assert mapping_step[0]["update"] is True
+    assert mapping_step[0]["update_fresh_only"] is False
+
+
+def test_sync_hands_fresh_only_and_the_sample_size_to_a_rerun(tmp_path, mapping_step):
+    _sync_impl(
+        tmp_path, rerun_cluster_mapping_with_env="prod", cluster_rerun_fresh_only=True
+    )
+
+    assert mapping_step[0]["update"] is True
+    assert mapping_step[0]["update_fresh_only"] is True
+    assert mapping_step[0]["staleness_sample_size"] == 10
+
+
+@pytest.mark.parametrize("rate, reruns", [(0.5, True), (0.0, False)])
+def test_sync_fresh_only_follows_the_staleness_decision(
+    tmp_path, mapping_step, monkeypatch, rate, reruns
+):
+    _stale(monkeypatch, rate)
+
+    _sync_impl(
+        tmp_path,
+        auto_rerun_cluster_mapping_with_env="prod",
+        cluster_rerun_fresh_only=True,
+    )
+
+    assert mapping_step[0]["update"] is reruns
+    assert mapping_step[0]["update_fresh_only"] is reruns
+
+
+@pytest.fixture
+def syncs(monkeypatch):
+    """The arguments `sync` hands to its implementation."""
+    calls = []
+    monkeypatch.setattr(tp_cli, "_sync_impl", lambda **kwargs: calls.append(kwargs))
+    return calls
+
+
+def _sync(*options):
+    return CliRunner().invoke(
+        tp_cli.cli, ["sync", "-u", "postgresql://x", "--no-lock", *options]
+    )
+
+
+def test_sync_takes_the_fresh_only_flag_with_a_rerun(syncs):
+    result = _sync(
+        "--rerun-cluster-mapping-with-env", "prod", "--cluster-rerun-fresh-only"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert syncs[0]["cluster_rerun_fresh_only"] is True
+
+
+def test_sync_reruns_everything_without_the_flag(syncs):
+    result = _sync("--rerun-cluster-mapping-with-env", "prod")
+
+    assert result.exit_code == 0, result.output
+    assert syncs[0]["cluster_rerun_fresh_only"] is False
+
+
+@pytest.mark.parametrize("options", [[], ["--run-cluster-mapping-with-env", "prod"]])
+def test_sync_fresh_only_without_a_rerun_is_a_usage_error(syncs, options):
+    result = _sync("--cluster-rerun-fresh-only", *options)
+
+    assert result.exit_code == 2
+    assert "needs --rerun-cluster-mapping-with-env or" in result.output
+    assert syncs == []

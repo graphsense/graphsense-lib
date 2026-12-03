@@ -34,6 +34,19 @@ class _Store:
             if update_existing or not is_mapped:
                 yield (address, network)
 
+    def get_addresses_to_map(self, networks, full_networks):
+        for (network, address), is_mapped in self.addresses.items():
+            if network in networks and (not is_mapped or network in full_networks):
+                yield (address, network, is_mapped)
+
+    def get_cluster_mapping_random_sample(self, network, limit):
+        rows = [
+            (address, cluster_id, size)
+            for (net, address), (cluster_id, size) in self.mappings[False].items()
+            if net == network and size is not None
+        ]
+        return rows[:limit]
+
     def insert_cluster_mappings(self, clusters, fresh=False):
         new = changed = 0
         for row in clusters.itertuples(index=False):
@@ -46,30 +59,33 @@ class _Store:
         return (new, changed)
 
     def finish_mappings_update(self, networks):
-        for key in self.mappings[False]:
-            if key[0] in networks:
+        for key, (_, size) in self.mappings[False].items():
+            if key[0] in networks and key in self.addresses and size is not None:
                 self.addresses[key] = True
 
 
 class _Graph:
     """Current clusters of the graph datastore, per regime and network."""
 
-    def __init__(self, legacy, fresh=None):
+    def __init__(self, legacy, fresh=None, missing_keyspaces=()):
         # regime -> network -> address -> (cluster id, size)
         self.clusters = {False: legacy, True: fresh or {}}
+        self.missing_keyspaces = set(missing_keyspaces)
         self.lookups = []
 
     def contains_keyspace_mapping(self, network):
         return network in self.clusters[False]
 
     def keyspace_for_network_exists(self, network):
-        return True
+        return network not in self.missing_keyspaces
 
     def is_fresh_network(self, network):
         return network in self.clusters[True]
 
     def get_address_clusters(self, batch, network, fresh=False):
+        assert network not in self.missing_keyspaces, f"{network} has no keyspace"
         addresses = list(batch["address"])
+        assert addresses, "a lookup needs at least one address"
         self.lookups.append((network, fresh, sorted(addresses)))
         known = self.clusters[fresh][network]
         found = [a for a in addresses if a in known]
@@ -158,3 +174,216 @@ def test_a_network_without_a_resolved_address_reports_zeros(monkeypatch, caplog)
 
     assert "BTC cluster mappings: 0 resolved, 0 new, 0 changed" in caplog.text
     assert store.addresses[("BTC", "unknown")] is False
+
+
+def test_a_full_rerun_looks_every_address_up_in_every_regime(monkeypatch):
+    store = _Store(
+        {("BTC", "b1"): True, ("BTC", "b2"): False, ("ETH", "e1"): True},
+        legacy={("BTC", "b1"): (7, 3), ("ETH", "e1"): (1, 1)},
+    )
+    graph = _Graph(
+        legacy={"BTC": {"b1": (7, 3), "b2": (8, 1)}, "ETH": {"e1": (1, 1)}},
+        fresh={"BTC": {"b1": (60, 5), "b2": (8, 1)}},
+    )
+
+    _run(monkeypatch, store, graph)
+
+    assert graph.lookups == [
+        ("BTC", False, ["b1", "b2"]),
+        ("BTC", True, ["b1", "b2"]),
+        ("ETH", False, ["e1"]),
+    ]
+
+
+# A rerun that looks up again only what can change. Fresh clusters merge as the
+# chain grows, so every address is looked up there. A legacy cluster keeps its
+# id and size until its keyspace is rebuilt and an account-model address is
+# its own cluster, so these mappings are only looked up for addresses that
+# have none; a sample of the stored ones is compared with the graph datastore
+# first, to catch a rebuilt keyspace.
+
+
+def _stores_of_a_running_system():
+    store = _Store(
+        {
+            ("BTC", "b1"): True,
+            ("BTC", "b2"): False,  # new since the last run
+            ("BTC", "b3"): False,  # its cluster size was unknown last time
+            ("LTC", "l1"): True,
+            ("ETH", "e1"): True,
+            ("ETH", "e2"): False,
+            ("BSC", "s1"): False,  # a network without a keyspace
+        },
+        legacy={
+            ("BTC", "b1"): (7, 3),
+            ("BTC", "b3"): (9, None),
+            ("LTC", "l1"): (4, 2),
+            ("ETH", "e1"): (1, 1),
+        },
+        fresh={("BTC", "b1"): (70, 2), ("LTC", "l1"): (40, 2)},
+    )
+    graph = _Graph(
+        legacy={
+            "BTC": {"b1": (7, 3), "b2": (8, 1), "b3": (9, 5)},
+            "LTC": {"l1": (4, 2)},
+            "ETH": {"e1": (1, 1), "e2": (2, 1)},
+        },
+        # b1's fresh cluster merged with another one since the last run
+        fresh={
+            "BTC": {"b1": (60, 5), "b2": (8, 1), "b3": (9, 5)},
+            "LTC": {"l1": (40, 2)},
+        },
+    )
+    return store, graph
+
+
+def test_fresh_only_looks_mapped_addresses_up_in_the_fresh_clustering_only(
+    monkeypatch,
+):
+    store, graph = _stores_of_a_running_system()
+
+    _run(monkeypatch, store, graph, fresh_only=True)
+
+    assert graph.lookups == [
+        # the sample of stored mappings, per network
+        ("BTC", False, ["b1"]),
+        ("ETH", False, ["e1"]),
+        ("LTC", False, ["l1"]),
+        # the run: legacy only for what has no mapping yet, fresh for all
+        ("BTC", False, ["b2", "b3"]),
+        ("BTC", True, ["b1", "b2", "b3"]),
+        ("ETH", False, ["e2"]),
+        ("LTC", True, ["l1"]),
+    ]
+
+
+def test_fresh_only_stores_new_mappings_and_fresh_changes(monkeypatch):
+    store, graph = _stores_of_a_running_system()
+
+    _run(monkeypatch, store, graph, fresh_only=True)
+
+    assert store.mappings[False] == {
+        ("BTC", "b1"): (7, 3),
+        ("BTC", "b2"): (8, 1),
+        ("BTC", "b3"): (9, 5),
+        ("LTC", "l1"): (4, 2),
+        ("ETH", "e1"): (1, 1),
+        ("ETH", "e2"): (2, 1),
+    }
+    assert store.mappings[True] == {
+        ("BTC", "b1"): (60, 5),
+        ("BTC", "b2"): (8, 1),
+        ("BTC", "b3"): (9, 5),
+        ("LTC", "l1"): (40, 2),
+    }
+    assert store.addresses == {
+        ("BTC", "b1"): True,
+        ("BTC", "b2"): True,
+        ("BTC", "b3"): True,
+        ("LTC", "l1"): True,
+        ("ETH", "e1"): True,
+        ("ETH", "e2"): True,
+        ("BSC", "s1"): False,
+    }
+
+
+@pytest.mark.parametrize(
+    "now",
+    [(5, 2), (4, 3), (4, None)],
+    ids=["another cluster id", "another cluster size", "no cluster size"],
+)
+def test_fresh_only_maps_a_network_again_in_full_when_its_sample_differs(
+    monkeypatch, caplog, now
+):
+    store, graph = _stores_of_a_running_system()
+    # the LTC keyspace was rebuilt: its legacy clusters are new
+    graph.clusters[False]["LTC"]["l1"] = now
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _run(monkeypatch, store, graph, fresh_only=True)
+
+    # LTC: once for the sample, once in the run. BTC: only the sample.
+    assert graph.lookups.count(("LTC", False, ["l1"])) == 2
+    assert graph.lookups.count(("BTC", False, ["b1"])) == 1
+    assert ("BTC", False, ["b2", "b3"]) in graph.lookups
+    assert store.mappings[False][("LTC", "l1")] == now
+    assert "LTC: 1 of 1 sampled cluster mappings differ" in caplog.text
+    assert "BTC: 0 of 1 sampled cluster mappings differ" in caplog.text
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "LTC" in warnings[0]
+
+
+def test_fresh_only_samples_at_most_the_given_number_of_mappings(monkeypatch):
+    store = _Store(
+        {("BTC", "b1"): True, ("BTC", "b2"): True, ("BTC", "b3"): True},
+        legacy={
+            ("BTC", "b1"): (7, 3),
+            ("BTC", "b2"): (7, 3),
+            ("BTC", "b3"): (7, 3),
+        },
+    )
+    graph = _Graph(legacy={"BTC": {"b1": (7, 3), "b2": (7, 3), "b3": (7, 3)}})
+
+    _run(monkeypatch, store, graph, fresh_only=True, sample_size=2)
+
+    assert graph.lookups == [("BTC", False, ["b1", "b2"])]
+
+
+def test_fresh_only_on_a_new_tagstore_maps_everything(monkeypatch):
+    store = _Store({("BTC", "b1"): False, ("ETH", "e1"): False})
+    graph = _Graph(
+        legacy={"BTC": {"b1": (7, 3)}, "ETH": {"e1": (1, 1)}},
+        fresh={"BTC": {"b1": (60, 5)}},
+    )
+
+    _run(monkeypatch, store, graph, fresh_only=True)
+
+    assert graph.lookups == [
+        ("BTC", False, ["b1"]),
+        ("BTC", True, ["b1"]),
+        ("ETH", False, ["e1"]),
+    ]
+    assert store.addresses == {("BTC", "b1"): True, ("ETH", "e1"): True}
+
+
+def test_fresh_only_skips_the_sample_of_a_network_without_a_keyspace(monkeypatch):
+    store = _Store(
+        {("BTC", "b1"): True, ("ZEC", "z1"): True},
+        legacy={("BTC", "b1"): (7, 3), ("ZEC", "z1"): (5, 1)},
+    )
+    graph = _Graph(
+        legacy={"BTC": {"b1": (7, 3)}, "ZEC": {"z1": (5, 1)}},
+        missing_keyspaces=["ZEC"],
+    )
+
+    _run(monkeypatch, store, graph, fresh_only=True)
+
+    assert graph.lookups == [("BTC", False, ["b1"])]
+
+
+def test_fresh_only_applies_to_a_full_rerun_only(monkeypatch):
+    store, graph = _stores_of_a_running_system()
+
+    # without `update` the run maps what is not mapped yet, in every regime
+    _run(monkeypatch, store, graph, update=False, fresh_only=True)
+
+    assert graph.lookups == [
+        ("BTC", False, ["b2", "b3"]),
+        ("BTC", True, ["b2", "b3"]),
+        ("ETH", False, ["e2"]),
+    ]
+
+
+def test_fresh_only_keeps_the_mappings_when_no_sampled_address_is_found(
+    monkeypatch, caplog
+):
+    store = _Store({("BTC", "b1"): True}, legacy={("BTC", "b1"): (7, 3)})
+    # e.g. a keyspace that is being filled again from the first block
+    graph = _Graph(legacy={"BTC": {}})
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _run(monkeypatch, store, graph, fresh_only=True)
+
+    assert graph.lookups == [("BTC", False, ["b1"])]
+    assert store.mappings[False] == {("BTC", "b1"): (7, 3)}
+    assert "BTC: none of 1 sampled cluster mappings was found" in caplog.text

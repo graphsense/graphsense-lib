@@ -309,6 +309,21 @@ def config(ctx, verbose):
     ),
 )
 @click.option(
+    "--cluster-rerun-fresh-only",
+    is_flag=True,
+    help=(
+        "Narrows a rerun (--rerun- or --auto-rerun-cluster-mapping-with-env): "
+        "every address is looked up again only in the fresh clustering, where "
+        "clusters merge. The legacy clustering and account-model networks (an "
+        "address is its own cluster) do not change while their keyspace "
+        "lives, so there only addresses without a mapping are looked up. A "
+        "random sample of the stored mappings of each network "
+        "(--cluster-staleness-sample-size) is compared with the graph "
+        "datastore first; a network whose sample differs is mapped again in "
+        "full. After a rebuild of a keyspace, run once without this flag."
+    ),
+)
+@click.option(
     "--cluster-staleness-sample-size",
     type=int,
     default=2000,
@@ -316,7 +331,8 @@ def config(ctx, verbose):
     help=(
         "Sample size *per network* for --auto-rerun-cluster-mapping-with-env. "
         "Each eligible (non-eth-like) network is sampled independently; a "
-        "global limit would be dominated by BTC's heavy-hitter clusters."
+        "global limit would be dominated by BTC's heavy-hitter clusters. "
+        "Also the sample size per network of --cluster-rerun-fresh-only."
     ),
 )
 @click.option(
@@ -386,6 +402,7 @@ def sync(
     run_cluster_mapping_with_env,
     rerun_cluster_mapping_with_env,
     auto_rerun_cluster_mapping_with_env,
+    cluster_rerun_fresh_only,
     cluster_staleness_sample_size,
     cluster_staleness_threshold,
     n_workers,
@@ -397,6 +414,13 @@ def sync(
     clone_filter,
 ):
     """syncs the tagstore with a list of git repos."""
+    if cluster_rerun_fresh_only and not (
+        rerun_cluster_mapping_with_env or auto_rerun_cluster_mapping_with_env
+    ):
+        raise click.UsageError(
+            "--cluster-rerun-fresh-only needs --rerun-cluster-mapping-with-env or "
+            "--auto-rerun-cluster-mapping-with-env"
+        )
     url = override_postgres_url(url)
 
     lock_disabled = no_lock or no_file_lock
@@ -424,6 +448,7 @@ def sync(
                 run_cluster_mapping_with_env=run_cluster_mapping_with_env,
                 rerun_cluster_mapping_with_env=rerun_cluster_mapping_with_env,
                 auto_rerun_cluster_mapping_with_env=auto_rerun_cluster_mapping_with_env,
+                cluster_rerun_fresh_only=cluster_rerun_fresh_only,
                 cluster_staleness_sample_size=cluster_staleness_sample_size,
                 cluster_staleness_threshold=cluster_staleness_threshold,
                 n_workers=n_workers,
@@ -546,6 +571,7 @@ def _sync_impl(
     dont_update_quality_metrics,
     repo_cache_dir,
     clone_filter=None,
+    cluster_rerun_fresh_only=False,
 ):
     if os.path.isfile(repos):
         sync_t0 = time.perf_counter()
@@ -692,6 +718,10 @@ def _sync_impl(
                     url=url,
                     use_gs_lib_config_env=(effective_run_env or effective_rerun_env),
                     update=effective_rerun_env is not None,
+                    update_fresh_only=(
+                        cluster_rerun_fresh_only and effective_rerun_env is not None
+                    ),
+                    staleness_sample_size=cluster_staleness_sample_size,
                 )
 
             with _timed_phase("Refreshing db views (post-cluster-mapping)"):
@@ -2030,7 +2060,9 @@ class ClusterMappingBatchError(RuntimeError):
     """
 
 
-def _insert_cluster_mapping_batch(network, ks_mapping, args, batch, fresh):
+def _insert_cluster_mapping_batch(
+    network, ks_mapping, args, batch, fresh, legacy_rerun=True
+):
     tagstore = TagStore(args.url, args.schema)
     gs = None
     try:
@@ -2046,10 +2078,15 @@ def _insert_cluster_mapping_batch(network, ks_mapping, args, batch, fresh):
                 f" for network {network} does not exist."
             )
             return (network, {})
-        clusters = gs.get_address_clusters(batch, network, fresh=False)
-        clusters["network"] = network
-        new, changed = tagstore.insert_cluster_mappings(clusters, fresh=False)
-        counts = {"resolved": len(clusters), "new": new, "changed": changed}
+        # Without a legacy rerun only the addresses that have no legacy
+        # mapping yet are looked up there (the batch then says which).
+        to_map = batch if legacy_rerun else batch[~batch["is_mapped"]]
+        counts = {"resolved": 0, "new": 0, "changed": 0}
+        if not to_map.empty:
+            clusters = gs.get_address_clusters(to_map, network, fresh=False)
+            clusters["network"] = network
+            new, changed = tagstore.insert_cluster_mappings(clusters, fresh=False)
+            counts = {"resolved": len(clusters), "new": new, "changed": changed}
         if fresh:
             # Dual-write during migration: fresh-marked networks map the same
             # addresses against the fresh membership into the *_v2 relations,
@@ -2081,13 +2118,15 @@ def _insert_cluster_mapping_batch(network, ks_mapping, args, batch, fresh):
                 logger.warning(f"Closing a cluster-mapping connection failed: {e!r}")
 
 
-def insert_cluster_mapping_wp(network, ks_mapping, args, batch, fresh):
+def insert_cluster_mapping_wp(
+    network, ks_mapping, args, batch, fresh, legacy_rerun=True
+):
     """Map one batch of addresses (pool worker); retried once on any error."""
     failure = None
     for attempt in range(1, CLUSTER_MAPPING_BATCH_ATTEMPTS + 1):
         try:
             return _insert_cluster_mapping_batch(
-                network, ks_mapping, args, batch, fresh
+                network, ks_mapping, args, batch, fresh, legacy_rerun
             )
         except Exception as e:
             failure = (type(e).__qualname__, str(e)[:2000], traceback.format_exc())
@@ -2155,6 +2194,48 @@ def init_db():
     sys.exit(1)
 
 
+def _networks_with_changed_legacy_mappings(tagstore, gs, networks, sample_size):
+    """Networks whose stored legacy mappings differ from the graph datastore.
+
+    A legacy mapping does not change while its keyspace lives: a legacy
+    cluster keeps its id and size, and an account-model address is its own
+    cluster. After a rebuild of the keyspace the stored mappings are out of
+    date. A random sample of them per network is looked up again; one
+    difference in cluster id or size is enough to name the network.
+    """
+    changed = set()
+    for network in sorted(networks):
+        if not gs.keyspace_for_network_exists(network):
+            continue
+        rows = tagstore.get_cluster_mapping_random_sample(network, sample_size)
+        if not rows:
+            continue
+        sample = pd.DataFrame(rows, columns=["address", "stored_id", "stored_size"])
+        current = gs.get_address_clusters(sample[["address"]], network, fresh=False)
+        if current.empty:
+            logger.warning(
+                f"{network}: none of {len(sample)} sampled cluster mappings was "
+                "found in the graph datastore"
+            )
+            continue
+        both = sample.merge(
+            current[["address", "cluster_id", "no_addresses"]], on="address"
+        )
+        differing = int(
+            (
+                (both["stored_id"] != both["cluster_id"])
+                | (both["stored_size"] != both["no_addresses"])
+            ).sum()
+        )
+        logger.info(
+            f"{network}: {differing} of {len(both)} sampled cluster mappings "
+            "differ from the graph datastore"
+        )
+        if differing:
+            changed.add(network)
+    return changed
+
+
 def insert_cluster_mapping(
     url,
     schema,
@@ -2165,7 +2246,17 @@ def insert_cluster_mapping(
     use_gs_lib_config_env,
     update,
     batch_size=5_000,
+    fresh_only=False,
+    sample_size=2000,
 ):
+    """Map tagged addresses to their clusters.
+
+    ``update`` looks every address up again, else only the ones without a
+    mapping. With ``fresh_only`` an update looks every address up again only
+    in the fresh clustering. Legacy mappings are stored for addresses that
+    have none; a network gets all of them again only when a sample of
+    ``sample_size`` stored mappings differs from the graph datastore.
+    """
     # Use the module-level class instead
     args = ClusterMappingArgs(
         url,
@@ -2180,7 +2271,6 @@ def insert_cluster_mapping(
 
     t0 = time.time()
     tagstore = TagStore(url, schema)
-    df = pd.DataFrame(tagstore.get_addresses(update), columns=["address", "network"])
     ks_mapping = load_ks_mapping(args)
     logger.info("Importing with mapping config: ", ks_mapping)
     networks = ks_mapping.keys()
@@ -2202,12 +2292,43 @@ def insert_cluster_mapping(
         )
         sys.exit(1)
 
+    # legacy_rerun_networks: the networks whose every loaded address is looked
+    # up in the legacy regime, and not only the ones without a mapping.
+    if update and fresh_only:
+        legacy_rerun_networks = _networks_with_changed_legacy_mappings(
+            tagstore, gs, networks, sample_size
+        )
+        if legacy_rerun_networks:
+            logger.warning(
+                f"Stored legacy cluster mappings of {sorted(legacy_rerun_networks)} "
+                "differ from the graph datastore (rebuilt keyspace?); mapping "
+                "all their addresses again."
+            )
+        df = pd.DataFrame(
+            tagstore.get_addresses_to_map(
+                list(networks), sorted(fresh_networks | legacy_rerun_networks)
+            ),
+            columns=["address", "network", "is_mapped"],
+        )
+    else:
+        legacy_rerun_networks = set(networks)
+        df = pd.DataFrame(
+            tagstore.get_addresses(update), columns=["address", "network"]
+        )
+
     workpackages = []
     for network, data in df.groupby("network"):
         if gs.contains_keyspace_mapping(network):
             for batch in _split_into_chunks(data, batch_size):
                 workpackages.append(
-                    (network, ks_mapping, args, batch, network in fresh_networks)
+                    (
+                        network,
+                        ks_mapping,
+                        args,
+                        batch,
+                        network in fresh_networks,
+                        network in legacy_rerun_networks,
+                    )
                 )
 
     nr_workers = int(cpu_count() / 2)
@@ -2244,9 +2365,9 @@ def insert_cluster_mapping(
 
     tagstore.finish_mappings_update(networks)
     duration = round(time.time() - t0, 2)
+    scope = "missing" if not update else "fresh and missing" if fresh_only else "all"
     logger.info(
-        f"Inserted {'missing' if not update else 'all'} cluster mappings "
-        f"for {processed_networks} in {duration}s"
+        f"Inserted {scope} cluster mappings for {processed_networks} in {duration}s"
     )
 
 
@@ -2346,6 +2467,21 @@ def init(schema, url):
 @click.option("-u", "--url", help="postgresql://user:password@db_host:port/database")
 @click.option("--update", is_flag=True, help="update all cluster mappings")
 @click.option(
+    "--update-fresh-only",
+    is_flag=True,
+    help=(
+        "Narrows an update (--update or --auto-rerun-if-stale): every address "
+        "is looked up again only in the fresh clustering, where clusters "
+        "merge. The legacy clustering and account-model networks (an address "
+        "is its own cluster) do not change while their keyspace lives, so "
+        "there only addresses without a mapping are looked up. A random "
+        "sample of the stored mappings of each network "
+        "(--staleness-sample-size) is compared with the graph datastore "
+        "first; a network whose sample differs is mapped again in full. After "
+        "a rebuild of a keyspace, run once without this flag."
+    ),
+)
+@click.option(
     "--auto-rerun-if-stale",
     is_flag=True,
     help=(
@@ -2361,7 +2497,8 @@ def init(schema, url):
     show_default=True,
     help=(
         "Sample size *per network* for --auto-rerun-if-stale. Each eligible "
-        "(non-eth-like) network is sampled independently."
+        "(non-eth-like) network is sampled independently. Also the sample "
+        "size per network of --update-fresh-only."
     ),
 )
 @click.option(
@@ -2384,11 +2521,16 @@ def insert_cluster_mappings(
     schema,
     url,
     update,
+    update_fresh_only,
     auto_rerun_if_stale,
     staleness_sample_size,
     staleness_threshold,
 ):
     """insert cluster mappings"""
+    if update_fresh_only and not (update or auto_rerun_if_stale):
+        raise click.UsageError(
+            "--update-fresh-only needs --update or --auto-rerun-if-stale"
+        )
     url = override_postgres_url(url)
 
     if auto_rerun_if_stale and not update:
@@ -2439,6 +2581,8 @@ def insert_cluster_mappings(
         ks_file,
         use_gs_lib_config_env,
         update,
+        fresh_only=update_fresh_only and update,
+        sample_size=staleness_sample_size,
     )
 
 

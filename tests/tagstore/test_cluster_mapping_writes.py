@@ -232,3 +232,76 @@ def test_an_unknown_fresh_size_leaves_the_flag_alone(store):
     _add_addresses(store, [("a1", True)])
     store.insert_cluster_mappings(_clusters([("a1", 7, None, "a1")]), fresh=True)
     assert _flags(store) == {"a1": True}
+
+
+# What a run reads when it looks up again only what can change (the fresh
+# clustering): the addresses to load, and a sample of stored legacy mappings
+# to compare with the graph datastore.
+
+
+def _add(store, network, address, is_mapped):
+    store.cursor.execute(
+        "INSERT INTO address (network, address, is_mapped) VALUES (%s, %s, %s)",
+        (network, address, is_mapped),
+    )
+    store.conn.commit()
+
+
+def test_addresses_to_map_are_the_unmapped_ones_and_whole_networks_on_request(store):
+    _add(store, "BTC", "b1", True)
+    _add(store, "BTC", "b2", False)
+    _add(store, "ETH", "e1", True)
+    _add(store, "ETH", "e2", False)
+    _add(store, "BSC", "s1", False)  # not among the networks of the run
+
+    rows = set(store.get_addresses_to_map(["BTC", "ETH"], ["BTC"]))
+
+    assert rows == {("b1", "BTC", True), ("b2", "BTC", False), ("e2", "ETH", False)}
+
+
+def test_addresses_to_map_without_a_whole_network(store):
+    _add(store, "BTC", "b1", True)
+    _add(store, "BTC", "b2", False)
+
+    assert list(store.get_addresses_to_map(["BTC"], [])) == [("b2", "BTC", False)]
+
+
+def _map(store, network, rows):
+    store.insert_cluster_mappings(
+        _clusters([(a, cid, size, a) for a, cid, size in rows], network=network)
+    )
+
+
+def test_a_random_sample_spreads_over_the_stored_mappings_of_one_network(store):
+    btc = [(f"b{i:02d}", 10 * i, 2) for i in range(1, 31)]
+    _map(store, "BTC", btc)
+    _map(store, "BTC", [("b_no_size", 155, None)])
+    _map(store, "LTC", [(f"l{i}", 10 * i + 5, 2) for i in range(1, 6)])
+
+    sample = store.get_cluster_mapping_random_sample("BTC", 2000)
+
+    # Every draw starts at a random cluster id, so 2000 draws over 30 evenly
+    # spaced ids reach each of them. Mappings without a size are left out:
+    # they are looked up again anyway.
+    assert sorted(sample) == btc
+
+
+def test_a_random_sample_has_at_most_the_asked_number_of_rows(store):
+    _map(store, "BTC", [(f"b{i:02d}", 10 * i, 2) for i in range(1, 31)])
+
+    sample = store.get_cluster_mapping_random_sample("BTC", 5)
+
+    assert 1 <= len(sample) <= 5
+    assert len(set(sample)) == len(sample)
+
+
+def test_a_random_sample_takes_one_address_of_a_cluster(store):
+    _map(store, "BTC", [(f"b{i:02d}", 7, 30) for i in range(30)])
+
+    assert len(store.get_cluster_mapping_random_sample("BTC", 100)) == 1
+
+
+def test_a_random_sample_of_a_network_without_mappings_is_empty(store):
+    _map(store, "BTC", [("b1", 7, 3)])
+
+    assert store.get_cluster_mapping_random_sample("LTC", 100) == []
