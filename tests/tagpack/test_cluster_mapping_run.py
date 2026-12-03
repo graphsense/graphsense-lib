@@ -291,8 +291,8 @@ def test_fresh_only_stores_new_mappings_and_fresh_changes(monkeypatch):
 
 @pytest.mark.parametrize(
     "now",
-    [(5, 2), (4, 3), (4, None)],
-    ids=["another cluster id", "another cluster size", "no cluster size"],
+    [(5, 2), (4, 3), (5, None)],
+    ids=["another cluster id", "another cluster size", "another id, no size"],
 )
 def test_fresh_only_maps_a_network_again_in_full_when_its_sample_differs(
     monkeypatch, caplog, now
@@ -313,6 +313,43 @@ def test_fresh_only_maps_a_network_again_in_full_when_its_sample_differs(
     assert "BTC: 0 of 1 sampled cluster mappings differ" in caplog.text
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1 and "LTC" in warnings[0]
+
+
+def test_fresh_only_does_not_take_an_unreadable_cluster_size_for_a_change(
+    monkeypatch, caplog
+):
+    store, graph = _stores_of_a_running_system()
+    # the size of l1's cluster cannot be read at the moment; its id is the same
+    graph.clusters[False]["LTC"]["l1"] = (4, None)
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _run(monkeypatch, store, graph, fresh_only=True)
+
+    # LTC is looked up for the sample only, and its stored mapping stays
+    assert graph.lookups.count(("LTC", False, ["l1"])) == 1
+    assert store.mappings[False][("LTC", "l1")] == (4, 2)
+    assert "LTC: 0 of 1 sampled cluster mappings differ" in caplog.text
+    assert [r for r in caplog.records if r.levelno == logging.WARNING] == []
+
+
+def test_fresh_only_reports_sampled_mappings_that_the_graph_datastore_lacks(
+    monkeypatch, caplog
+):
+    store = _Store(
+        {("BTC", "b1"): True, ("BTC", "b2"): True},
+        legacy={("BTC", "b1"): (7, 3), ("BTC", "b2"): (8, 2)},
+    )
+    graph = _Graph(legacy={"BTC": {"b1": (7, 3)}})
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _run(monkeypatch, store, graph, fresh_only=True)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert warnings == [
+        "BTC: 1 of 2 sampled cluster mappings were not found in the graph datastore"
+    ]
+    assert "BTC: 0 of 1 sampled cluster mappings differ" in caplog.text
+    assert store.mappings[False] == {("BTC", "b1"): (7, 3), ("BTC", "b2"): (8, 2)}
 
 
 def test_fresh_only_samples_at_most_the_given_number_of_mappings(monkeypatch):

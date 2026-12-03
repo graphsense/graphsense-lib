@@ -2210,7 +2210,8 @@ def _networks_with_changed_legacy_mappings(tagstore, gs, networks, sample_size):
     cluster keeps its id and size, and an account-model address is its own
     cluster. After a rebuild of the keyspace the stored mappings are out of
     date. A random sample of them per network is looked up again; one
-    difference in cluster id or size is enough to name the network.
+    difference in cluster id or size is enough to name the network. A size
+    that the graph datastore cannot give at the moment is not a difference.
     """
     changed = set()
     for network in sorted(networks):
@@ -2227,13 +2228,20 @@ def _networks_with_changed_legacy_mappings(tagstore, gs, networks, sample_size):
                 "found in the graph datastore"
             )
             continue
+        missing = int((~sample["address"].isin(current["address"])).sum())
+        if missing:
+            logger.warning(
+                f"{network}: {missing} of {len(sample)} sampled cluster mappings "
+                "were not found in the graph datastore"
+            )
         both = sample.merge(
             current[["address", "cluster_id", "no_addresses"]], on="address"
         )
+        size_known = both["no_addresses"].notna()
         differing = int(
             (
                 (both["stored_id"] != both["cluster_id"])
-                | (both["stored_size"] != both["no_addresses"])
+                | (size_known & (both["stored_size"] != both["no_addresses"]))
             ).sum()
         )
         logger.info(
