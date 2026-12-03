@@ -449,6 +449,32 @@ def test_named_swapper_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
     assert swaps[0].toPayment.endswith("_T13")
 
 
+def test_sender_swap_is_found_when_the_named_swapper_did_not_swap():
+    """Any contract can emit a Fill event, so the address that it names can
+    be one that moves nothing in the tx. The swap of the sender is then found
+    as in a tx that names nobody."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, USER, 998),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        raw_log(
+            13,
+            REACTOR,
+            "Fill(bytes32,address,address,uint256)",
+            topics=("0x" + "01" * 32, FILLER, MAKER),
+            types=("uint256",),
+            values=(7,),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+
+
 def test_1inch_order_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
     """A resolver fills a 1inch order through a pool and sends a few wei to
     its own contract, like an MEV bot. The swap is the one of the maker of

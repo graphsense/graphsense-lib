@@ -812,15 +812,13 @@ def get_swap_from_decoded_logs(
     # if strategy == SwapStrategy.ORDER_RECORD:
     #    swaps += [handle_order_record_swap(dlogs, logs_raw)]
     if strategy == SwapStrategy.SWAP:
-        swaps += [
-            handle_general_swap(
-                dlogs,
-                logs_raw,
-                traces,
-                visualize,
-                get_named_swapper(dlogs, parsed_input),
-            )
-        ]
+        swapper = get_named_swapper(dlogs, parsed_input)
+        swap = handle_general_swap(dlogs, logs_raw, traces, visualize, swapper)
+        if swap is None and swapper is not None:
+            # the address that the tx names did not swap in it: detect as for
+            # a tx that names nobody
+            swap = handle_general_swap(dlogs, logs_raw, traces, visualize)
+        swaps += [swap]
     elif strategy == SwapStrategy.COW_SETTLEMENT:
         swaps += handle_cow_settlement(dlogs, logs_raw, traces)
 
