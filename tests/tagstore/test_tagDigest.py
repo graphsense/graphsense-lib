@@ -290,3 +290,31 @@ def test_label_summary_lists_are_sorted(tagsExchange):
             "https://b.example",
             "https://z.example",
         ]
+
+
+def test_best_label_prefers_an_attribution_over_many_mentions():
+    # 30 weak dark web mentions outweigh one confident tag by count, yet a
+    # mention only says a page names the address
+    mentions = [
+        _actor_tag("Dark Web", None, tag_type="mention", confidence_level=20)
+        for _ in range(30)
+    ]
+    market = _actor_tag("A Market", None, confidence_level=90)
+
+    digest = compute_tag_digest(mentions + [market])
+
+    assert digest.best_actor is None
+    assert digest.best_label == "A Market"
+    # the label summary still ranks by weight
+    assert (
+        digest.label_digest["dark web"].relevance
+        > digest.label_digest["a market"].relevance
+    )
+
+
+def test_best_label_of_mentions_only_is_a_mention():
+    digest = compute_tag_digest(
+        [_actor_tag("Dark Web", None, tag_type="mention", confidence_level=20)]
+    )
+
+    assert digest.best_label == "Dark Web"
