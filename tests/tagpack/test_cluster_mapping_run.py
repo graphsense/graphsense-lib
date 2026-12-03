@@ -352,6 +352,21 @@ def test_fresh_only_reports_sampled_mappings_that_the_graph_datastore_lacks(
     assert store.mappings[False] == {("BTC", "b1"): (7, 3), ("BTC", "b2"): (8, 2)}
 
 
+def test_fresh_only_says_when_the_sample_of_a_network_is_empty(monkeypatch, caplog):
+    # the only stored mapping of BTC has no size, so there is none to compare
+    store = _Store({("BTC", "b1"): True}, legacy={("BTC", "b1"): (7, None)})
+    graph = _Graph(legacy={"BTC": {"b1": (7, 3)}})
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _run(monkeypatch, store, graph, fresh_only=True)
+
+    assert (
+        "BTC: no stored cluster mapping in the sample, none compared with the "
+        "graph datastore" in caplog.text
+    )
+    assert store.mappings[False] == {("BTC", "b1"): (7, 3)}
+
+
 def test_fresh_only_samples_at_most_the_given_number_of_mappings(monkeypatch):
     store = _Store(
         {("BTC", "b1"): True, ("BTC", "b2"): True, ("BTC", "b3"): True},

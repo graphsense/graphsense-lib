@@ -499,7 +499,8 @@ sampled mapping has another cluster id or another size, the network is loaded
 and mapped again in full in the same run: for that network the run needs the
 memory and the time of a full rerun. A size that the graph datastore cannot
 give at that moment is not a difference. Sampled mappings that the graph
-datastore does not return are reported in a warning and are not compared.
+datastore does not return are reported in a warning and are not compared. A
+network with no stored mapping in its sample is named in the log.
 
 What the flag does not do:
 

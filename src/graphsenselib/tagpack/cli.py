@@ -2249,6 +2249,10 @@ def _networks_with_changed_legacy_mappings(tagstore, gs, networks, sample_size):
             continue
         rows = tagstore.get_cluster_mapping_random_sample(network, sample_size)
         if not rows:
+            logger.info(
+                f"{network}: no stored cluster mapping in the sample, none "
+                "compared with the graph datastore"
+            )
             continue
         sample = pd.DataFrame(rows, columns=["address", "stored_id", "stored_size"])
         current = gs.get_address_clusters(sample[["address"]], network, fresh=False)
