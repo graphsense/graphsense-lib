@@ -5,6 +5,7 @@ DB-free: the mapping run and the sync steps are recorded, not executed.
 """
 
 import inspect
+import logging
 
 import click
 import pytest
@@ -31,11 +32,13 @@ def runs(monkeypatch):
     return calls
 
 
-def _stale(monkeypatch, rate):
+def _stale(monkeypatch, rate, regime="BTC[fresh]"):
+    """The staleness check finds this divergence rate in the fresh clustering
+    of BTC, or with ``regime="BTC"`` in its legacy clustering."""
     monkeypatch.setattr(
         tp_cli,
         "check_cluster_mapping_staleness",
-        lambda **k: (rate, {"BTC": {"diverged": 0, "checked": 1, "rate": rate}}),
+        lambda **k: (rate, {regime: {"diverged": 0, "checked": 1, "rate": rate}}),
     )
 
 
@@ -96,6 +99,33 @@ def test_update_fresh_only_narrows_the_update_a_stale_sample_starts(
     assert result.exit_code == 0, result.output
     assert runs[0]["update"] is updates
     assert runs[0]["fresh_only"] is updates
+
+
+def test_update_fresh_only_does_not_narrow_an_update_for_stale_legacy_mappings(
+    runs, monkeypatch, caplog
+):
+    # the staleness check found what the narrowed update would only sample for
+    _stale(monkeypatch, 0.5, regime="BTC")
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        result = _insert_cluster_mappings(
+            "--auto-rerun-if-stale", "--update-fresh-only"
+        )
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is True
+    assert runs[0]["fresh_only"] is False
+    assert "running full update" in caplog.text
+
+
+def test_a_narrowed_update_is_not_announced_as_a_full_one(runs, monkeypatch, caplog):
+    _stale(monkeypatch, 0.5)
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _insert_cluster_mappings("--auto-rerun-if-stale", "--update-fresh-only")
+
+    assert "updating the fresh clustering only" in caplog.text
+    assert "full update" not in caplog.text
 
 
 # --- sync --------------------------------------------------------------------
@@ -169,6 +199,39 @@ def test_sync_fresh_only_follows_the_staleness_decision(
 
     assert mapping_step[0]["update"] is reruns
     assert mapping_step[0]["update_fresh_only"] is reruns
+
+
+def test_sync_does_not_narrow_a_rerun_for_stale_legacy_mappings(
+    tmp_path, mapping_step, monkeypatch, caplog
+):
+    _stale(monkeypatch, 0.5, regime="BTC")
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _sync_impl(
+            tmp_path,
+            auto_rerun_cluster_mapping_with_env="prod",
+            cluster_rerun_fresh_only=True,
+        )
+
+    assert mapping_step[0]["update"] is True
+    assert mapping_step[0]["update_fresh_only"] is False
+    assert "rerunning full cluster mapping" in caplog.text
+
+
+def test_sync_does_not_announce_a_narrowed_rerun_as_a_full_one(
+    tmp_path, mapping_step, monkeypatch, caplog
+):
+    _stale(monkeypatch, 0.5)
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _sync_impl(
+            tmp_path,
+            auto_rerun_cluster_mapping_with_env="prod",
+            cluster_rerun_fresh_only=True,
+        )
+
+    assert "rerunning the cluster mapping of the fresh clustering only" in caplog.text
+    assert "full cluster mapping" not in caplog.text
 
 
 @pytest.fixture
