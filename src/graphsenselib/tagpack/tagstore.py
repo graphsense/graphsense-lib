@@ -852,8 +852,10 @@ class TagStore(object):
         (network, gs_cluster_id) index: a few index reads per draw, however
         large the table is. So a cluster gives one address at most, and a
         cluster after a gap in the ids is drawn more often; good enough to
-        notice that the ids or sizes of a network have moved. Mappings without
-        a size are left out.
+        notice that the ids or sizes of a network have moved. A draw that
+        lands on a mapping without a size gives no row: the condition is
+        outside the LIMIT, or a draw would read on through every such mapping
+        up to the next one with a size.
         """
         self.cursor.execute(
             """
@@ -875,10 +877,10 @@ class TagStore(object):
                 FROM address_cluster_mapping
                 WHERE network = %(network)s
                     AND gs_cluster_id >= d.start_id
-                    AND gs_cluster_no_addr IS NOT NULL
                 ORDER BY gs_cluster_id
                 LIMIT 1
             ) m
+            WHERE m.gs_cluster_no_addr IS NOT NULL
             """,
             {"network": network, "limit": limit},
         )

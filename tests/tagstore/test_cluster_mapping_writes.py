@@ -324,12 +324,26 @@ def test_a_random_sample_spreads_over_the_stored_mappings_of_one_network(store):
     _map(store, "BTC", [("b_no_size", 155, None)])
     _map(store, "LTC", [(f"l{i}", 10 * i + 5, 2) for i in range(1, 6)])
 
-    sample = store.get_cluster_mapping_random_sample("BTC", 2000)
+    sample = set(store.get_cluster_mapping_random_sample("BTC", 2000))
 
-    # Every draw starts at a random cluster id, so 2000 draws over 30 evenly
-    # spaced ids reach each of them. Mappings without a size are left out:
-    # they are looked up again anyway.
-    assert sorted(sample) == btc
+    # Every draw starts at a random cluster id and takes the next stored one,
+    # so 2000 draws reach each id that has a gap of ten ids before it. The
+    # lowest id has none: only a draw of exactly that id takes it. Mappings
+    # without a size are left out: they are looked up again anyway.
+    assert set(btc[1:]) <= sample <= set(btc)
+
+
+def test_a_draw_that_lands_on_a_mapping_without_a_size_gives_no_row(store):
+    # A draw reads the one mapping it lands on. If it went on to the next
+    # mapping with a size, each draw would read through every unfinished
+    # mapping in between.
+    _map(store, "BTC", [(f"b{i:04d}", i, None) for i in range(1, 1001)])
+    _map(store, "BTC", [("b_sized", 1001, 2)])
+
+    samples = [store.get_cluster_mapping_random_sample("BTC", 1) for _ in range(20)]
+
+    assert [] in samples
+    assert all(sample in ([], [("b_sized", 1001, 2)]) for sample in samples)
 
 
 def test_a_random_sample_has_at_most_the_asked_number_of_rows(store):
