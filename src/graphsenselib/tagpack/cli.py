@@ -316,9 +316,9 @@ def config(ctx, verbose):
         "every address is looked up again only in the fresh clustering, where "
         "clusters merge. The legacy clustering and account-model networks (an "
         "address is its own cluster) do not change while their keyspace "
-        "lives, so there only addresses without a mapping are looked up. A "
-        "random sample of the stored mappings of each network "
-        "(--cluster-staleness-sample-size) is compared with the graph "
+        "lives, so there only addresses without a mapping that has a cluster "
+        "size are looked up. A random sample of the stored mappings of each "
+        "network (--cluster-staleness-sample-size) is compared with the graph "
         "datastore first; a network whose sample differs is mapped again in "
         "full. A rerun that --auto-rerun-cluster-mapping-with-env starts is "
         "not narrowed when its check found a legacy mapping that differs. "
@@ -334,7 +334,8 @@ def config(ctx, verbose):
         "Sample size *per network* for --auto-rerun-cluster-mapping-with-env. "
         "Each eligible (non-eth-like) network is sampled independently; a "
         "global limit would be dominated by BTC's heavy-hitter clusters. "
-        "Also the sample size per network of --cluster-rerun-fresh-only."
+        "Also the sample size per network of --cluster-rerun-fresh-only, "
+        "which samples the account-model networks too."
     ),
 )
 @click.option(
@@ -2074,7 +2075,8 @@ def _legacy_mappings_are_stale(per_network):
 
 
 # A cluster-mapping batch is tried this often before the sync fails; the
-# inserts are upserts, so a repeated batch writes the same rows again.
+# inserts are upserts, so a repeated batch leaves the rows that its first
+# attempt stored as they are.
 CLUSTER_MAPPING_BATCH_ATTEMPTS = 2
 CLUSTER_MAPPING_RETRY_DELAY_S = 10
 
@@ -2525,8 +2527,8 @@ def init(schema, url):
         "is looked up again only in the fresh clustering, where clusters "
         "merge. The legacy clustering and account-model networks (an address "
         "is its own cluster) do not change while their keyspace lives, so "
-        "there only addresses without a mapping are looked up. A random "
-        "sample of the stored mappings of each network "
+        "there only addresses without a mapping that has a cluster size are "
+        "looked up. A random sample of the stored mappings of each network "
         "(--staleness-sample-size) is compared with the graph datastore "
         "first; a network whose sample differs is mapped again in full. An "
         "update that --auto-rerun-if-stale starts is not narrowed when its "
@@ -2551,7 +2553,8 @@ def init(schema, url):
     help=(
         "Sample size *per network* for --auto-rerun-if-stale. Each eligible "
         "(non-eth-like) network is sampled independently. Also the sample "
-        "size per network of --update-fresh-only."
+        "size per network of --update-fresh-only, which samples the "
+        "account-model networks too."
     ),
 )
 @click.option(

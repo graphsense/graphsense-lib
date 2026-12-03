@@ -504,9 +504,9 @@ network with no stored mapping in its sample is named in the log.
 
 What the flag does not do:
 
-- It does not look again at a stored legacy or account-model mapping, apart
-  from the sample. The sample is a safety net, not a proof: after a rebuild
-  of a keyspace, run once without the flag.
+- It does not look again at a stored legacy or account-model mapping that
+  has a cluster size, apart from the sample. The sample is a safety net, not
+  a proof: after a rebuild of a keyspace, run once without the flag.
 - It does not replace a periodic full rerun as a backstop (see above). Run
   that one without the flag.
 - It does not narrow a rerun that `--auto-rerun-cluster-mapping-with-env` /
@@ -515,9 +515,13 @@ What the flag does not do:
 
 Before you switch the flag on, read the logs of full reruns. A run reports
 per network and clustering how many mappings were new and how many changed.
-The flag relies on `0 changed` for the legacy clustering and for the
-account-model networks on every night without a rebuild of a keyspace. One
-such night is evidence, not proof, so read these lines over several nights.
+A mapping counts as changed when its cluster id, its defining address or its
+size differs from the stored one, also when the size was unknown in one of
+the two runs. The flag relies on `0 changed` for the legacy clustering and
+for the account-model networks on every night without a rebuild of a
+keyspace: many changed rows there point to a rebuilt keyspace, a few can come
+from a cluster size that could not be read. One such night is evidence, not
+proof, so read these lines over several nights.
 
 ### Remove duplicate tags
 
