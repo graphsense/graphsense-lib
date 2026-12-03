@@ -12,6 +12,13 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+### Web API + Python client
+
+#### Fixed
+- **`GET /eth/txs/{tx}/conversions` finds swaps through PancakeSwap v3 pools, 0x OTC orders, 1inch limit orders, UniswapX orders and the 0x Settler.** They had no conversion, because the event or the call that marks the swap was not known: `Swap` of the PancakeSwap v3 pools, `OtcOrderFilled` of the 0x Exchange Proxy, `OrderFilled` of the 1inch Limit Order Protocol v3, `Fill` of the UniswapX reactors and, for the 0x Settler, which emits no event that marks a swap, the calls `exec` (0x AllowanceHolder) and `executeMetaTxn`. A tx sent straight to the Settler (`execute`) is found as before, through the events of its pools. All of it is read from the logs and the input of the tx, which the endpoint loads already.
+- **A swap that someone else sends for the user is reported for the user.** A relayer sends a gasless 0x Settler swap (`executeMetaTxn`), and a filler sends the fill of a UniswapX order. The conversion now names the address that signed (`msgSender` of the call, `swapper` of the `Fill` event); it named a pool or the filler, or was missing. Such a tx, and one that fills 1inch orders of one maker, is also no longer skipped when its transfers have the shape of those of an MEV bot. A tx that names several users, or a user without a swap in it, is handled as before.
+- **A swap whose amounts come in several transfers is one conversion with the summed amounts**, e.g. a sell that an aggregator splits over two pools; such a tx had no conversion. The amounts are summed when the address that swaps is the sender of the tx, or is named by the tx, and sends exactly one asset and gets exactly one other asset. `from_asset_transfer` and `to_asset_transfer` point to the first transfer of each side; a request for one of the other transfers of the swap returns no conversion.
+
 ### Library
 
 #### Fixed
