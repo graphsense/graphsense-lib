@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [Unreleased]
+
+### Library
+
+#### Fixed
+- **Parallel tagpack insert no longer logs `KeyboardInterrupt: Received SIGTERM` tracebacks from pool workers.** Leaving the worker pool calls `terminate()`, which sends SIGTERM to workers still waiting for the task queue. They had inherited graphsense-cli's SIGTERM-as-interrupt handler, so each one printed a traceback, mostly after a repo with few or no tagpacks. Forked children now get the default SIGTERM back right at fork (`utils/signals.py`) and exit quietly. Inserts and counts are unchanged, and the main process keeps unwinding on SIGTERM so it still releases its locks.
+
 ## [2.23.1] - 2026-12-02
 
 ### Library
