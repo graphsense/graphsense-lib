@@ -2061,8 +2061,10 @@ class ClusterMappingBatchError(RuntimeError):
 
 
 def _insert_cluster_mapping_batch(
-    network, ks_mapping, args, batch, fresh, legacy_rerun=True
+    network, ks_mapping, args, batch, fresh, legacy_rerun, written
 ):
+    """One attempt at a batch. ``written`` counts the new and changed rows of
+    the batch over all its attempts; this one adds its own."""
     tagstore = TagStore(args.url, args.schema)
     gs = None
     try:
@@ -2081,12 +2083,14 @@ def _insert_cluster_mapping_batch(
         # Without a legacy rerun only the addresses that have no legacy
         # mapping yet are looked up there (the batch then says which).
         to_map = batch if legacy_rerun else batch[~batch["has_legacy_mapping"]]
-        counts = {"resolved": 0, "new": 0, "changed": 0}
+        counts = {"resolved": 0}
         if not to_map.empty:
             clusters = gs.get_address_clusters(to_map, network, fresh=False)
             clusters["network"] = network
             new, changed = tagstore.insert_cluster_mappings(clusters, fresh=False)
-            counts = {"resolved": len(clusters), "new": new, "changed": changed}
+            written.update(new=new, changed=changed)
+            counts["resolved"] = len(clusters)
+        counts.update(new=written["new"], changed=written["changed"])
         if fresh:
             # Dual-write during migration: fresh-marked networks map the same
             # addresses against the fresh membership into the *_v2 relations,
@@ -2095,10 +2099,11 @@ def _insert_cluster_mapping_batch(
             fresh_clusters = gs.get_address_clusters(batch, network, fresh=True)
             fresh_clusters["network"] = network
             new, changed = tagstore.insert_cluster_mappings(fresh_clusters, fresh=True)
+            written.update(fresh_new=new, fresh_changed=changed)
             counts.update(
                 fresh_resolved=len(fresh_clusters),
-                fresh_new=new,
-                fresh_changed=changed,
+                fresh_new=written["fresh_new"],
+                fresh_changed=written["fresh_changed"],
             )
         return (network, counts)
     finally:
@@ -2122,11 +2127,15 @@ def insert_cluster_mapping_wp(
     network, ks_mapping, args, batch, fresh, legacy_rerun=True
 ):
     """Map one batch of addresses (pool worker); retried once on any error."""
+    # Each regime commits on its own, so the rows that a failed attempt stored
+    # are unchanged rows for the next one. The count goes over all attempts:
+    # "0 new, 0 changed" must mean that the batch wrote nothing.
+    written = Counter()
     failure = None
     for attempt in range(1, CLUSTER_MAPPING_BATCH_ATTEMPTS + 1):
         try:
             return _insert_cluster_mapping_batch(
-                network, ks_mapping, args, batch, fresh, legacy_rerun
+                network, ks_mapping, args, batch, fresh, legacy_rerun, written
             )
         except Exception as e:
             failure = (type(e).__qualname__, str(e)[:2000], traceback.format_exc())

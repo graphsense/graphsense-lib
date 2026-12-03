@@ -8,6 +8,8 @@ the two mapping tables.
 Runs in its own database inside the shared Postgres container.
 """
 
+import logging
+
 import pandas as pd
 import psycopg2
 import pytest
@@ -46,6 +48,8 @@ class _Graph:
     def __init__(self, legacy, fresh=None):
         # regime -> network -> address -> (cluster id, size)
         self.clusters = {False: legacy, True: fresh or {}}
+        # (network, regime): each entry makes one lookup fail
+        self.failing = []
 
     def contains_keyspace_mapping(self, network):
         return network in self.clusters[False]
@@ -57,6 +61,9 @@ class _Graph:
         return network in self.clusters[True]
 
     def get_address_clusters(self, batch, network, fresh=False):
+        if (network, fresh) in self.failing:
+            self.failing.remove((network, fresh))
+            raise RuntimeError("the lookup timed out")
         known = self.clusters[fresh][network]
         found = [a for a in batch["address"] if a in known]
         if not found:
@@ -135,6 +142,7 @@ def _run(monkeypatch, url, graph, **kwargs):
     monkeypatch.setattr(
         tp_cli, "load_ks_mapping", lambda args: {n: {} for n in graph.clusters[False]}
     )
+    monkeypatch.setattr(tp_cli, "CLUSTER_MAPPING_RETRY_DELAY_S", 0)
     params = dict(
         url=url,
         schema="public",
@@ -289,3 +297,18 @@ def test_fresh_only_maps_a_flagged_address_once_the_graph_datastore_knows_it(
         ("ETH", "e1"): (1, 1),
         ("ETH", "e_later"): (2, 1),
     }
+
+
+def test_a_retried_batch_reports_what_its_failed_attempt_stored(
+    monkeypatch, caplog, store_url
+):
+    graph = _a_running_system(store_url)
+    # the legacy mappings of the batch are stored when its fresh lookup fails
+    graph.failing.append(("BTC", True))
+
+    with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
+        _run(monkeypatch, store_url, graph)
+
+    assert "BTC cluster mappings: 3 resolved, 1 new, 0 changed" in caplog.text
+    assert "BTC fresh cluster mappings: 3 resolved, 1 new, 2 changed" in caplog.text
+    assert _stored(store_url)["legacy"][("BTC", "b_new")] == (9, 1)
