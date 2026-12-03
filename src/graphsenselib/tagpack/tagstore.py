@@ -847,6 +847,10 @@ class TagStore(object):
         stored mapping differed. A row that is already stored with the same
         values is left alone; rewriting it would only add a dead row and WAL,
         and on a full rerun that is nearly every row.
+
+        A legacy mapping without a cluster size is not finished: its address
+        loses the ``is_mapped`` flag, so runs that map only what is not
+        mapped yet look it up again.
         """
         if clusters.empty:
             return (0, 0)
@@ -880,6 +884,20 @@ class TagStore(object):
             RETURNING (xmax = 0)
         """
         written = execute_values(self.cursor, q, data, page_size=1000, fetch=True)
+        size_unknown = [(row[1], row[0]) for row in data if row[4] is None]
+        if size_unknown and not fresh:
+            execute_values(
+                self.cursor,
+                """
+                UPDATE address a SET is_mapped = false
+                FROM (VALUES %s) AS u (network, address)
+                WHERE a.is_mapped
+                    AND a.network = u.network
+                    AND a.address = u.address
+                """,
+                size_unknown,
+                page_size=1000,
+            )
         new = sum(1 for (inserted,) in written if inserted)
         return (new, len(written) - new)
 
@@ -891,11 +909,14 @@ class TagStore(object):
         # is not yet present in the graph keyspace), permanently excluding it from
         # future incremental cluster-mapping runs. The join self-heals: such an
         # address stays is_mapped=false and is retried once its mapping exists.
+        # A mapping without a cluster size is not finished either: the size
+        # lookup found no row, so that address is retried too.
         q = "UPDATE address a SET is_mapped=true \
                 FROM address_cluster_mapping m \
                 WHERE NOT a.is_mapped \
                     AND a.network = m.network \
                     AND a.address = m.address \
+                    AND m.gs_cluster_no_addr IS NOT NULL \
                     AND a.network IN %s"
         self.cursor.execute(q, (tuple(keys),))
 

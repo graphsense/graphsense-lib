@@ -164,3 +164,71 @@ def test_a_batch_larger_than_one_statement_is_counted_in_full(store):
     rows[0] = ("b00000", 99999, 1, "b00000")
     rows[2499] = ("b02499", 99998, 1, "b02499")
     assert store.insert_cluster_mappings(_clusters(rows)) == (0, 2)
+
+
+# The address table's is_mapped flag: an address with it set is skipped by
+# runs that map only what is new. A mapping without a cluster size is not
+# finished (the size read found no row, usually only for a moment), so its
+# address must stay unflagged and be looked up again.
+
+
+def _add_addresses(store, rows):
+    for address, is_mapped in rows:
+        store.cursor.execute(
+            "INSERT INTO address (network, address, is_mapped) VALUES ('BTC', %s, %s)",
+            (address, is_mapped),
+        )
+    store.conn.commit()
+
+
+def _flags(store):
+    store.cursor.execute("SELECT address, is_mapped FROM address ORDER BY address")
+    flags = dict(store.cursor.fetchall())
+    store.conn.commit()
+    return flags
+
+
+def test_finish_flags_only_addresses_with_a_known_cluster_size(store):
+    _add_addresses(store, [("a1", False), ("a2", False), ("a3", False)])
+    store.insert_cluster_mappings(
+        _clusters([("a1", 7, 3, "a1"), ("a3", 9, None, "a3")])
+    )
+
+    store.finish_mappings_update(["BTC"])
+
+    # a2 has no mapping at all, a3 one without a size
+    assert _flags(store) == {"a1": True, "a2": False, "a3": False}
+
+
+def test_a_size_that_became_unknown_clears_the_flag_until_it_is_known_again(store):
+    _add_addresses(store, [("a1", True), ("a2", True)])
+    store.insert_cluster_mappings(_clusters([("a1", 7, 3, "a1"), ("a2", 7, 3, "a1")]))
+
+    store.insert_cluster_mappings(_clusters([("a1", 7, None, "a1")]))
+    assert _flags(store) == {"a1": False, "a2": True}
+
+    store.insert_cluster_mappings(_clusters([("a1", 7, 3, "a1")]))
+    store.finish_mappings_update(["BTC"])
+    assert _flags(store) == {"a1": True, "a2": True}
+
+
+def test_a_stored_unknown_size_clears_the_flag_of_its_address(store):
+    # a mapping stored without a size by an earlier version, flagged as done
+    _add_addresses(store, [("a1", True)])
+    store.cursor.execute(
+        "INSERT INTO address_cluster_mapping (address, network, gs_cluster_id, "
+        "gs_cluster_def_addr, gs_cluster_no_addr) VALUES ('a1', 'BTC', 7, 'a1', NULL)"
+    )
+    store.conn.commit()
+
+    # the lookup still finds no size: nothing to write, but not done either
+    assert store.insert_cluster_mappings(_clusters([("a1", 7, None, "a1")])) == (0, 0)
+    assert _flags(store) == {"a1": False}
+
+
+def test_an_unknown_fresh_size_leaves_the_flag_alone(store):
+    # the flag belongs to the legacy mapping; fresh mappings are looked up
+    # again on every full run anyway
+    _add_addresses(store, [("a1", True)])
+    store.insert_cluster_mappings(_clusters([("a1", 7, None, "a1")]), fresh=True)
+    assert _flags(store) == {"a1": True}
