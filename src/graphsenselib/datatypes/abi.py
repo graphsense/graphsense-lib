@@ -669,6 +669,18 @@ log_signatures = {
             "tags": ["0x", "otc", "fill", "swap"],
         }
     ],
+    # 1inch Limit Order Protocol v3; v4 orders have another event without maker
+    "0xb9ed0243fdf00f0545c63a0af8850c090d86bb46682baec4bf3c496814fe4f02": [
+        {
+            "name": "OrderFilled",
+            "inputs": [
+                {"name": "maker", "type": "address", "indexed": True},
+                {"name": "orderHash", "type": "bytes32", "indexed": False},
+                {"name": "remaining", "type": "uint256", "indexed": False},
+            ],
+            "tags": ["1inch", "limit-order", "fill", "swap"],
+        }
+    ],
     "0xaeef64b7687b985665b6620c7fa271b6f051a3fbe2bfc366fb9c964602eb6d26": [  # you find this at the receiving side of the bridge
         {
             "name": "BurnCompleted",
