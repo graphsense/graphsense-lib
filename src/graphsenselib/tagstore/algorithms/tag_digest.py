@@ -271,6 +271,9 @@ def compute_tag_digest(
     actor_counter = wCounter()
     label_word_counter = wCounter()
     full_label_counter = wCounter()
+    # the labels of tags other than mentions: a mention only says a web page
+    # names the address, so many of them must not outrank one attribution
+    own_label_counter = wCounter()
     concepts_counter = wCounter()
     actor_labels = defaultdict(wCounter)
 
@@ -323,6 +326,8 @@ def compute_tag_digest(
             nlabel = _normalizeWord(t.label)
             ls = label_summary[nlabel]
             full_label_counter.add(nlabel, w)
+            if t.tag_type != "mention":
+                own_label_counter.add(nlabel, w)
 
             # add actor
             if (
@@ -433,6 +438,8 @@ def compute_tag_digest(
     if len(actor_mc) > 0:
         p_actor = actor_mc[0][0]
         best_key = actor_labels[p_actor].most_common(1, weighted=True)[0][0]
+    elif len(own_label_counter) > 0:
+        best_key = own_label_counter.most_common(1, weighted=True)[0][0]
     elif len(full_label_counter) > 0:
         best_key = full_label_counter.most_common(1, weighted=True)[0][0]
     if best_key is not None:

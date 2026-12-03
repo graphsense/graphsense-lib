@@ -199,15 +199,15 @@ def test_exchange_by_actorpack_category_only():
     assert f is not None and f.hidden_exchange_actors == ["exchange_c"]
 
 
-def test_mention_wins():
+def test_a_mention_no_longer_wins_over_an_attribution():
+    # best_label prefers tags other than mentions (tag digest), so the
+    # exchange tag keeps the label and there is nothing to report
     tags = [
         tag("Exchange D deposit", 50, category="exchange"),
         tag("Mentioned in hack report", 90, category="hacking", tag_type="mention"),
     ]
     f = evaluate_address("BTC", ADDR, tags, None, EXCHANGES)
-    assert f is not None
-    assert Reason.MENTION_WINS in f.reasons
-    assert Reason.DIRECT_HIGHER_CONF not in f.reasons
+    assert f is None
 
 
 def test_direct_higher_conf():
