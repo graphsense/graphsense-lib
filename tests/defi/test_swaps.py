@@ -1,5 +1,7 @@
 from eth_abi import encode as abi_encode
+from eth_utils import keccak
 
+from graphsenselib.datatypes.abi import decode_logs_dict
 from graphsenselib.defi.models import Trace
 from graphsenselib.defi.swaps import get_swap_from_decoded_logs
 
@@ -121,3 +123,88 @@ def test_1inch_eth_to_token_swap_is_detected_from_call_and_flows():
     assert result[0].toAmount == token_amount
     assert result[0].fromPayment.endswith("_I0")
     assert result[0].toPayment.endswith("_T1864")
+
+
+# synthetic txs as raw logs, decoded with the signature tables
+
+TX_HASH = bytes.fromhex("ab" * 32)
+USER = "0x" + "aa" * 20
+ROUTER = "0x" + "bb" * 20
+POOL = "0x" + "cc" * 20
+TOKEN_A = "0x" + "a0" * 20
+TOKEN_B = "0x" + "b0" * 20
+
+
+def raw_log(log_index, address, signature, topics=(), types=(), values=()):
+    """A log row as stored; topic0 is the hash of the event signature."""
+    return {
+        "tx_hash": TX_HASH,
+        "log_index": log_index,
+        "address": bytes.fromhex(address[2:]),
+        "topics": [keccak(text=signature)]
+        + [bytes.fromhex(topic[2:]).rjust(32, b"\0") for topic in topics],
+        "data": abi_encode(list(types), list(values)),
+    }
+
+
+def transfer(log_index, token, sender, receiver, value):
+    return raw_log(
+        log_index,
+        token,
+        "Transfer(address,address,uint256)",
+        topics=(sender, receiver),
+        types=("uint256",),
+        values=(value,),
+    )
+
+
+def call(trace_index, sender, receiver, value=0, trace_address=""):
+    return Trace(
+        from_address=sender,
+        to_address=receiver,
+        value=value,
+        is_call=True,
+        trace_index=trace_index,
+        trace_address=trace_address,
+    )
+
+
+def detect(logs_raw, traces, transaction_input=None):
+    dlogs, raw = zip(*decode_logs_dict(logs_raw))
+    return get_swap_from_decoded_logs(
+        list(dlogs), list(raw), traces, transaction_input=transaction_input
+    )
+
+
+def test_pancakeswap_v3_pool_swap_is_detected():
+    """The Swap event of a PancakeSwap v3 pool has two fields more than
+    Uniswap v3's (the protocol fees), so it has a topic of its own."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, USER, 998),
+        transfer(11, TOKEN_A, USER, POOL, 1000),
+        raw_log(
+            12,
+            POOL,
+            "Swap(address,address,int256,int256,uint160,uint128,int24,uint128,uint128)",
+            topics=(ROUTER, USER),
+            types=(
+                "int256",
+                "int256",
+                "uint160",
+                "uint128",
+                "int24",
+                "uint128",
+                "uint128",
+            ),
+            values=(1000, -998, 2**96, 10**18, -1, 0, 0),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T11")
+    assert swaps[0].toPayment.endswith("_T10")

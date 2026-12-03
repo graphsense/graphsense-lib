@@ -420,6 +420,23 @@ log_signatures = {
             "tags": ["uniswap_v3", "swap"],
         },
     ],
+    "0x19b47279256b2a23a1665c810c8d55a1758940ee09377d4f8d26497a3577dc83": [
+        {
+            "name": "Swap",
+            "inputs": [
+                {"name": "sender", "type": "address", "indexed": True},
+                {"name": "recipient", "type": "address", "indexed": True},
+                {"name": "amount0", "type": "int256", "indexed": False},
+                {"name": "amount1", "type": "int256", "indexed": False},
+                {"name": "sqrtPriceX96", "type": "uint160", "indexed": False},
+                {"name": "liquidity", "type": "uint128", "indexed": False},
+                {"name": "tick", "type": "int24", "indexed": False},
+                {"name": "protocolFeesToken0", "type": "uint128", "indexed": False},
+                {"name": "protocolFeesToken1", "type": "uint128", "indexed": False},
+            ],
+            "tags": ["pancakeswap_v3", "swap"],
+        },
+    ],
     "0x1bb43f2da90e35f7b0cf38521ca95a49e68eb42fac49924930a5bd73cdf7576c": [
         {
             "name": "OrderRecord",
