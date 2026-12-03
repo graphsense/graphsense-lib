@@ -487,20 +487,35 @@ chain grows.
 
 Every address of a network with fresh clustering is looked up again there.
 In the legacy clustering and on account-model networks only the addresses
-without a mapping are looked up. The run loads only the addresses it looks
-up, so it also needs less memory.
+that have no legacy mapping with a cluster size are looked up. The run reads
+this from the mapping table, not from the `is_mapped` flag of the address.
+The run loads only the addresses it looks up, so on a normal night it also
+needs less memory.
 
 Before it loads the addresses, the run compares a random sample of the stored
 mappings of each network (`--cluster-staleness-sample-size` /
 `--staleness-sample-size`, default 2000) with the graph datastore. If one
-sampled mapping has another cluster id or size, the network is mapped again in
-full in the same run. The sample is a safety net, not a proof: after a
-rebuild of a keyspace, run once without the flag.
+sampled mapping has another cluster id or another size, the network is loaded
+and mapped again in full in the same run: for that network the run needs the
+memory and the time of a full rerun. A size that the graph datastore cannot
+give at that moment is not a difference. Sampled mappings that the graph
+datastore does not return are reported in a warning and are not compared.
 
-To see if the flag is safe for a tagstore, read the log of a full rerun
-first. It reports per network and clustering how many mappings were new and
-how many changed; the legacy clustering and the account-model networks must
-report `0 changed`.
+What the flag does not do:
+
+- It does not look again at a stored legacy or account-model mapping, apart
+  from the sample. The sample is a safety net, not a proof: after a rebuild
+  of a keyspace, run once without the flag.
+- It does not replace a periodic full rerun as a backstop (see above). Run
+  that one without the flag.
+- It does not narrow a rerun that `--auto-rerun-cluster-mapping-with-env` /
+  `--auto-rerun-if-stale` starts for drift in a legacy clustering.
+
+Before you switch the flag on, read the logs of full reruns. A run reports
+per network and clustering how many mappings were new and how many changed.
+The flag relies on `0 changed` for the legacy clustering and for the
+account-model networks on every night without a rebuild of a keyspace. One
+such night is evidence, not proof, so read these lines over several nights.
 
 ### Remove duplicate tags
 
