@@ -320,9 +320,9 @@ def config(ctx, verbose):
         "random sample of the stored mappings of each network "
         "(--cluster-staleness-sample-size) is compared with the graph "
         "datastore first; a network whose sample differs is mapped again in "
-        "full. A rerun that --auto-rerun-cluster-mapping-with-env starts for "
-        "drift in a legacy clustering is not narrowed. After a rebuild of a "
-        "keyspace, run once without this flag."
+        "full. A rerun that --auto-rerun-cluster-mapping-with-env starts is "
+        "not narrowed when its check found a legacy mapping that differs. "
+        "After a rebuild of a keyspace, run once without this flag."
     ),
 )
 @click.option(
@@ -695,13 +695,11 @@ def _sync_impl(
             else:
                 max_net, max_rate = None, 0.0
             if max_rate >= cluster_staleness_threshold:
-                # Drift in a legacy clustering is what a narrowed rerun only
-                # samples for: the check found it, so everything is rerun.
+                # A differing legacy mapping is what a narrowed rerun only
+                # samples for: the check found one, so everything is rerun.
                 rerun_fresh_only = (
                     cluster_rerun_fresh_only
-                    and not _legacy_mappings_are_stale(
-                        per_network, cluster_staleness_threshold
-                    )
+                    and not _legacy_mappings_are_stale(per_network)
                 )
                 logger.info(
                     f"Max per-network divergence {max_rate:.2%} on '{max_net}' "
@@ -2059,15 +2057,17 @@ def check_cluster_mapping_staleness(
     return overall, per_network
 
 
-def _legacy_mappings_are_stale(per_network, threshold):
-    """Whether the staleness check found drift in a legacy clustering.
+def _legacy_mappings_are_stale(per_network):
+    """Whether the staleness check found a stored legacy mapping that differs
+    from the graph datastore.
 
-    ``per_network`` is the second result of
-    ``check_cluster_mapping_staleness``, where the entries of the fresh
-    clustering are keyed ``<network>[fresh]``.
+    One is enough, as in the sample of a narrowed rerun: the threshold of the
+    check only decides whether there is a rerun. ``per_network`` is the second
+    result of ``check_cluster_mapping_staleness``, where the entries of the
+    fresh clustering are keyed ``<network>[fresh]``.
     """
     return any(
-        stats["rate"] >= threshold
+        stats["diverged"] > 0
         for key, stats in per_network.items()
         if not key.endswith("[fresh]")
     )
@@ -2525,9 +2525,9 @@ def init(schema, url):
         "sample of the stored mappings of each network "
         "(--staleness-sample-size) is compared with the graph datastore "
         "first; a network whose sample differs is mapped again in full. An "
-        "update that --auto-rerun-if-stale starts for drift in a legacy "
-        "clustering is not narrowed. After a rebuild of a keyspace, run once "
-        "without this flag."
+        "update that --auto-rerun-if-stale starts is not narrowed when its "
+        "check found a legacy mapping that differs. After a rebuild of a "
+        "keyspace, run once without this flag."
     ),
 )
 @click.option(
@@ -2608,10 +2608,10 @@ def insert_cluster_mappings(
         else:
             max_net, max_rate = None, 0.0
         if max_rate >= staleness_threshold:
-            # Drift in a legacy clustering is what a narrowed update only
-            # samples for: the check found it, so everything is updated.
+            # A differing legacy mapping is what a narrowed update only
+            # samples for: the check found one, so everything is updated.
             update_fresh_only = update_fresh_only and not _legacy_mappings_are_stale(
-                per_network, staleness_threshold
+                per_network
             )
             logger.info(
                 f"Max per-network divergence {max_rate:.2%} on '{max_net}' "

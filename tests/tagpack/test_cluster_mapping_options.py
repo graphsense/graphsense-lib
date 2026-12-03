@@ -32,14 +32,24 @@ def runs(monkeypatch):
     return calls
 
 
+def _check_finds(monkeypatch, diverged):
+    """The staleness check finds this many differing mappings among 100
+    sampled ones, per entry: ``BTC`` is the legacy clustering of BTC and
+    ``BTC[fresh]`` its fresh clustering."""
+    per_network = {
+        key: {"diverged": n, "checked": 100, "rate": n / 100}
+        for key, n in diverged.items()
+    }
+    overall = sum(diverged.values()) / (100 * len(diverged))
+    monkeypatch.setattr(
+        tp_cli, "check_cluster_mapping_staleness", lambda **k: (overall, per_network)
+    )
+
+
 def _stale(monkeypatch, rate, regime="BTC[fresh]"):
     """The staleness check finds this divergence rate in the fresh clustering
     of BTC, or with ``regime="BTC"`` in its legacy clustering."""
-    monkeypatch.setattr(
-        tp_cli,
-        "check_cluster_mapping_staleness",
-        lambda **k: (rate, {regime: {"diverged": 0, "checked": 1, "rate": rate}}),
-    )
+    _check_finds(monkeypatch, {regime: round(rate * 100)})
 
 
 def _insert_cluster_mappings(*options):
@@ -118,6 +128,34 @@ def test_update_fresh_only_does_not_narrow_an_update_for_stale_legacy_mappings(
     assert "running full update" in caplog.text
 
 
+def test_one_differing_legacy_mapping_below_the_threshold_keeps_the_update_full(
+    runs, monkeypatch
+):
+    # the fresh clustering starts the update; the narrowed update would map a
+    # network again in full for one differing mapping in its own sample
+    _check_finds(monkeypatch, {"BTC": 3, "BTC[fresh]": 50})
+
+    result = _insert_cluster_mappings("--auto-rerun-if-stale", "--update-fresh-only")
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is True
+    assert runs[0]["fresh_only"] is False
+
+
+def test_a_threshold_of_zero_narrows_the_update_when_no_legacy_mapping_differs(
+    runs, monkeypatch
+):
+    _check_finds(monkeypatch, {"BTC": 0, "BTC[fresh]": 0})
+
+    result = _insert_cluster_mappings(
+        "--auto-rerun-if-stale", "--update-fresh-only", "--staleness-threshold", "0"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is True
+    assert runs[0]["fresh_only"] is True
+
+
 def test_a_narrowed_update_is_not_announced_as_a_full_one(runs, monkeypatch, caplog):
     _stale(monkeypatch, 0.5)
 
@@ -152,6 +190,7 @@ def _sync_impl(tmp_path, **options):
         run_cluster_mapping_with_env=None,
         rerun_cluster_mapping_with_env=None,
         auto_rerun_cluster_mapping_with_env=None,
+        cluster_staleness_threshold=0.05,
     )
     kwargs.update(options)
     tp_cli._sync_impl(
@@ -159,7 +198,6 @@ def _sync_impl(tmp_path, **options):
         force=False,
         url="postgresql://unused",
         cluster_staleness_sample_size=10,
-        cluster_staleness_threshold=0.05,
         n_workers=1,
         no_validation=True,
         dont_update_quality_metrics=False,
@@ -216,6 +254,37 @@ def test_sync_does_not_narrow_a_rerun_for_stale_legacy_mappings(
     assert mapping_step[0]["update"] is True
     assert mapping_step[0]["update_fresh_only"] is False
     assert "rerunning full cluster mapping" in caplog.text
+
+
+def test_sync_keeps_the_rerun_full_for_one_differing_legacy_mapping(
+    tmp_path, mapping_step, monkeypatch
+):
+    _check_finds(monkeypatch, {"BTC": 3, "BTC[fresh]": 50})
+
+    _sync_impl(
+        tmp_path,
+        auto_rerun_cluster_mapping_with_env="prod",
+        cluster_rerun_fresh_only=True,
+    )
+
+    assert mapping_step[0]["update"] is True
+    assert mapping_step[0]["update_fresh_only"] is False
+
+
+def test_sync_narrows_the_rerun_at_a_threshold_of_zero_when_no_legacy_mapping_differs(
+    tmp_path, mapping_step, monkeypatch
+):
+    _check_finds(monkeypatch, {"BTC": 0, "BTC[fresh]": 0})
+
+    _sync_impl(
+        tmp_path,
+        auto_rerun_cluster_mapping_with_env="prod",
+        cluster_rerun_fresh_only=True,
+        cluster_staleness_threshold=0.0,
+    )
+
+    assert mapping_step[0]["update"] is True
+    assert mapping_step[0]["update_fresh_only"] is True
 
 
 def test_sync_does_not_announce_a_narrowed_rerun_as_a_full_one(

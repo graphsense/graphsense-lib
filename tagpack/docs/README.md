@@ -509,7 +509,8 @@ What the flag does not do:
 - It does not replace a periodic full rerun as a backstop (see above). Run
   that one without the flag.
 - It does not narrow a rerun that `--auto-rerun-cluster-mapping-with-env` /
-  `--auto-rerun-if-stale` starts for drift in a legacy clustering.
+  `--auto-rerun-if-stale` starts when the staleness check found a stored
+  legacy mapping that differs, also below its threshold.
 
 Before you switch the flag on, read the logs of full reruns. A run reports
 per network and clustering how many mappings were new and how many changed.
