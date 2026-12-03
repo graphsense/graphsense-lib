@@ -135,6 +135,7 @@ TX_HASH = bytes.fromhex("ab" * 32)
 USER = "0x" + "aa" * 20
 ROUTER = "0x" + "bb" * 20
 POOL = "0x" + "cc" * 20
+POOL_2 = "0x" + "c2" * 20
 RELAYER = "0x" + "dd" * 20
 MAKER = "0x" + "ee" * 20
 RESOLVER = "0x" + "ef" * 20
@@ -144,6 +145,7 @@ REACTOR = "0x" + "4e" * 20
 FEE_RECIPIENT = "0x" + "fe" * 20
 TOKEN_A = "0x" + "a0" * 20
 TOKEN_B = "0x" + "b0" * 20
+TOKEN_C = "0x" + "c0" * 20
 
 
 def raw_log(log_index, address, signature, topics=(), types=(), values=()):
@@ -473,3 +475,70 @@ def test_1inch_order_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
     assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
     assert swaps[0].fromPayment.endswith("_T11")
     assert swaps[0].toPayment.endswith("_T13")
+
+
+def uniswap_v2_swap(log_index, pool, sender, receiver):
+    return raw_log(
+        log_index,
+        pool,
+        "Swap(address,uint256,uint256,uint256,uint256,address)",
+        topics=(sender, receiver),
+        types=("uint256", "uint256", "uint256", "uint256"),
+        values=(1, 0, 0, 1),
+    )
+
+
+def test_sell_split_over_two_routes_is_one_swap_of_the_sums():
+    """An aggregator splits a sell over two pools: the user sends the sell
+    token in two transfers and gets the buy token in two transfers. That is
+    one swap of the two sums; its payments are the first transfer of each
+    side."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 600),
+        transfer(11, TOKEN_B, POOL, USER, 590),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        transfer(13, TOKEN_A, USER, POOL_2, 400),
+        transfer(14, TOKEN_B, POOL_2, USER, 395),
+        uniswap_v2_swap(15, POOL_2, ROUTER, USER),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 985)
+    assert swaps[0].fromPayment.endswith("_T10")
+    assert swaps[0].toPayment.endswith("_T11")
+
+
+def test_guessed_swapper_with_several_transfers_is_no_swap():
+    """The sender of the tx moves nothing itself, so the swapper can only be
+    guessed: the sender of the first transfer. Here that is a pool that pays
+    out twice and is paid twice, a contract in the middle. Sums are only
+    taken for a swapper that is known."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, ROUTER, 590),
+        transfer(11, TOKEN_A, ROUTER, POOL, 600),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+        transfer(13, TOKEN_B, POOL, ROUTER, 395),
+        transfer(14, TOKEN_A, ROUTER, POOL, 400),
+        uniswap_v2_swap(15, POOL, ROUTER, ROUTER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_two_assets_on_one_side_are_not_one_swap():
+    """The user sells two tokens for one in a single tx. There is no single
+    sell asset, so no swap is reported."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 600),
+        transfer(11, TOKEN_B, POOL, USER, 590),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        transfer(13, TOKEN_C, USER, POOL_2, 400),
+        transfer(14, TOKEN_B, POOL_2, USER, 395),
+        uniswap_v2_swap(15, POOL_2, ROUTER, USER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []
