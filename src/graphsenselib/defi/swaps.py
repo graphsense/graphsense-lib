@@ -81,6 +81,16 @@ def get_named_swapper(
     return swappers.pop() if len(swappers) == 1 else None
 
 
+def get_order_maker(dlogs: List[Dict[str, Any]]) -> Optional[str]:
+    """The maker of the 1inch limit orders that the tx fills, if it is one."""
+    makers = {
+        dlog["parameters"]["maker"]
+        for dlog in dlogs
+        if dlog["name"] == "OrderFilled" and "1inch" in dlog["log_def"]["tags"]
+    }
+    return makers.pop() if len(makers) == 1 else None
+
+
 @dataclass
 class AssetFlow:
     """Represents an asset flow between addresses."""
@@ -595,13 +605,16 @@ def handle_general_swap(
     G_filtered.add_edges_from(all_from_tos_filtered)
 
     # Check if filtered graph is eulerian
-    if nx.is_eulerian(G_filtered) and swapper is None:
-        logger.warning(
-            f"Graph had dangling incoming edges, can be e.g. "
-            f"because of a user sending a tx to a MEV bot contract, {tx_hash}"
-            f"So far these have almost exclusively been MEV bots."
-        )
-        return None
+    if nx.is_eulerian(G_filtered):
+        # a resolver that fills a 1inch order sends such a tx for its maker
+        swapper = swapper or get_order_maker(dlogs)
+        if swapper is None:
+            logger.warning(
+                f"Graph had dangling incoming edges, can be e.g. "
+                f"because of a user sending a tx to a MEV bot contract, {tx_hash}"
+                f"So far these have almost exclusively been MEV bots."
+            )
+            return None
 
     return get_swap_from_eulerian_path(
         all_asset_flows,

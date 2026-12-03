@@ -445,3 +445,31 @@ def test_named_swapper_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
     assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
     assert swaps[0].fromPayment.endswith("_T12")
     assert swaps[0].toPayment.endswith("_T13")
+
+
+def test_1inch_order_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
+    """A resolver fills a 1inch order through a pool and sends a few wei to
+    its own contract, like an MEV bot. The swap is the one of the maker of
+    the order, named in the OrderFilled event."""
+    logs = [
+        raw_log(
+            10,
+            ROUTER,
+            "OrderFilled(address,bytes32,uint256)",
+            topics=(USER,),
+            types=("bytes32", "uint256"),
+            values=(b"\x01" * 32, 0),
+        ),
+        transfer(11, TOKEN_A, USER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, RESOLVER, 1000),
+        transfer(13, TOKEN_B, RESOLVER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, RESOLVER, value=77)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T11")
+    assert swaps[0].toPayment.endswith("_T13")
