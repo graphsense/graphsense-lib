@@ -595,7 +595,7 @@ def handle_general_swap(
     G_filtered.add_edges_from(all_from_tos_filtered)
 
     # Check if filtered graph is eulerian
-    if nx.is_eulerian(G_filtered):
+    if nx.is_eulerian(G_filtered) and swapper is None:
         logger.warning(
             f"Graph had dangling incoming edges, can be e.g. "
             f"because of a user sending a tx to a MEV bot contract, {tx_hash}"

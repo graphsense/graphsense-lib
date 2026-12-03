@@ -415,3 +415,33 @@ def test_uniswapx_fill_is_the_swap_of_the_swapper_of_the_order():
     assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
     assert swaps[0].fromPayment.endswith("_T10")
     assert swaps[0].toPayment.endswith("_T11")
+
+
+def test_named_swapper_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
+    """The sender only pays in: it sends a few wei to its own contract, which
+    then trades. Such a tx is normally the arbitrage of an MEV bot and no
+    swap is reported. Here the contract fills a UniswapX order, and the Fill
+    event names the swapper."""
+    logs = [
+        transfer(10, TOKEN_A, FILLER, POOL, 900),
+        transfer(11, TOKEN_B, POOL, FILLER, 1000),
+        transfer(12, TOKEN_A, USER, FILLER, 1000),
+        transfer(13, TOKEN_B, FILLER, USER, 998),
+        raw_log(
+            14,
+            REACTOR,
+            "Fill(bytes32,address,address,uint256)",
+            topics=("0x" + "01" * 32, FILLER, USER),
+            types=("uint256",),
+            values=(7,),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, FILLER, value=77)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T12")
+    assert swaps[0].toPayment.endswith("_T13")
