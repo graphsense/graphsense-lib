@@ -73,6 +73,18 @@ def test_update_fresh_only_alone_is_a_usage_error(runs):
     assert runs == []
 
 
+@pytest.mark.parametrize("size", ["0", "-5"])
+def test_a_sample_size_below_one_is_a_usage_error(runs, size):
+    # no draw would mean no sample, and the rerun would trust every mapping
+    result = _insert_cluster_mappings(
+        "--update", "--update-fresh-only", "--staleness-sample-size", size
+    )
+
+    assert result.exit_code == 2
+    assert "--staleness-sample-size" in result.output
+    assert runs == []
+
+
 @pytest.mark.parametrize("rate, updates", [(0.5, True), (0.0, False)])
 def test_update_fresh_only_narrows_the_update_a_stale_sample_starts(
     runs, monkeypatch, rate, updates
@@ -187,6 +199,21 @@ def test_sync_reruns_everything_without_the_flag(syncs):
 
     assert result.exit_code == 0, result.output
     assert syncs[0]["cluster_rerun_fresh_only"] is False
+
+
+@pytest.mark.parametrize("size", ["0", "-5"])
+def test_sync_sample_size_below_one_is_a_usage_error(syncs, size):
+    result = _sync(
+        "--rerun-cluster-mapping-with-env",
+        "prod",
+        "--cluster-rerun-fresh-only",
+        "--cluster-staleness-sample-size",
+        size,
+    )
+
+    assert result.exit_code == 2
+    assert "--cluster-staleness-sample-size" in result.output
+    assert syncs == []
 
 
 @pytest.mark.parametrize("options", [[], ["--run-cluster-mapping-with-env", "prod"]])

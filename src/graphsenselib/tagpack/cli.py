@@ -325,7 +325,7 @@ def config(ctx, verbose):
 )
 @click.option(
     "--cluster-staleness-sample-size",
-    type=int,
+    type=click.IntRange(min=1),
     default=2000,
     show_default=True,
     help=(
@@ -2509,7 +2509,7 @@ def init(schema, url):
 )
 @click.option(
     "--staleness-sample-size",
-    type=int,
+    type=click.IntRange(min=1),
     default=2000,
     show_default=True,
     help=(
