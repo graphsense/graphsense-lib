@@ -15,6 +15,7 @@ Use one changelog file, but separate entries by track in each release window.
 ### Library
 
 #### Fixed
+- **Tag summary `best_label`: many mentions no longer outrank one attribution.** Without a best actor, the best label was the label with the most confidence weight, so e.g. 30 dark web crawl mentions at confidence 20 (`tag_type` `mention`) beat one market tag at 90. A mention only says that a web page names the address, so the best label is now taken from the tags other than mentions, and from mentions only if there is nothing else. `label_summary` and its relevance are unchanged. The tagstore ranking-conflict report's `MENTION_WINS` no longer comes up for such addresses.
 - **Parallel tagpack insert no longer logs `KeyboardInterrupt: Received SIGTERM` tracebacks from pool workers.** Leaving the worker pool calls `terminate()`, which sends SIGTERM to workers still waiting for the task queue. They had inherited graphsense-cli's SIGTERM-as-interrupt handler, so each one printed a traceback, mostly after a repo with few or no tagpacks. Forked children now get the default SIGTERM back right at fork (`utils/signals.py`) and exit quietly. Inserts and counts are unchanged, and the main process keeps unwinding on SIGTERM so it still releases its locks.
 
 ## [2.23.1] - 2026-12-02
