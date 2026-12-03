@@ -248,19 +248,15 @@ def get_asset_flows_of_address(
     return outgoing_amounts, incoming_amounts
 
 
-def merge_amounts_of_one_asset(amounts: List[AmountInfo]) -> List[AmountInfo]:
-    """Amounts that are all of one asset as one amount: their sum, with the
-    source of the first. Amounts of several assets stay as they are."""
-    if len({amount.asset for amount in amounts}) != 1:
-        return amounts
-    return [
-        AmountInfo(
-            asset=amounts[0].asset,
-            amount=sum(amount.amount for amount in amounts),
-            source_type=amounts[0].source_type,
-            source_index=amounts[0].source_index,
-        )
-    ]
+def sum_amounts(amounts: List[AmountInfo]) -> AmountInfo:
+    """Amounts of one asset as one amount: their sum, with the source of the
+    first."""
+    return AmountInfo(
+        asset=amounts[0].asset,
+        amount=sum(amount.amount for amount in amounts),
+        source_type=amounts[0].source_type,
+        source_index=amounts[0].source_index,
+    )
 
 
 def create_payment_identifier(
@@ -319,10 +315,17 @@ def get_swap_from_eulerian_path(
         version += "sender-not-swapper"
     else:
         # The swapper is known, not guessed from the first transfer. It can
-        # send or get an asset in several transfers, e.g. when an aggregator
-        # splits a sell over routes.
-        outgoing_amounts = merge_amounts_of_one_asset(outgoing_amounts)
-        incoming_amounts = merge_amounts_of_one_asset(incoming_amounts)
+        # send one asset and get another in several transfers each, e.g. when
+        # an aggregator splits a sell over routes.
+        outgoing_assets = {amount.asset for amount in outgoing_amounts}
+        incoming_assets = {amount.asset for amount in incoming_amounts}
+        if (
+            len(outgoing_assets) == 1
+            and len(incoming_assets) == 1
+            and outgoing_assets != incoming_assets
+        ):
+            outgoing_amounts = [sum_amounts(outgoing_amounts)]
+            incoming_amounts = [sum_amounts(incoming_amounts)]
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
 

@@ -529,6 +529,24 @@ def test_guessed_swapper_with_several_transfers_is_no_swap():
     assert detect(logs, [call(0, USER, ROUTER)]) == []
 
 
+def test_several_transfers_of_the_same_asset_both_ways_are_no_swap():
+    """The sender of an arbitrage sends ether along and gets it back together
+    with its profit. It only moves ether, in several transfers; summing them
+    would make a swap of ether for ether."""
+    logs = [
+        transfer(10, TOKEN_A, ROUTER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, ROUTER, 998),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+    ]
+    traces = [
+        call(0, USER, ROUTER, value=50),
+        call(1, ROUTER, USER, value=50, trace_address="0"),
+        call(2, ROUTER, USER, value=7, trace_address="1"),
+    ]
+
+    assert detect(logs, traces) == []
+
+
 def test_two_assets_on_one_side_are_not_one_swap():
     """The user sells two tokens for one in a single tx. There is no single
     sell asset, so no swap is reported."""
