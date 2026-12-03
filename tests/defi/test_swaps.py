@@ -323,3 +323,63 @@ def test_a_call_that_only_marks_a_swap_is_not_parsed_for_the_tx_endpoints():
     )
 
     assert parse_function_call(tx_input, function_signatures) is None
+
+
+META_TXN = (
+    "executeMetaTxn",
+    ("(address,address,uint256)", "bytes[]", "bytes32", "address", "bytes"),
+)
+
+
+def meta_txn(signer, buy_token):
+    """The input of a 0x Settler swap that a relayer submits for its signer."""
+    return function_call(
+        *META_TXN,
+        ((signer, buy_token, 990), [b"\x01"], b"\x02" * 32, signer, b"\x03"),
+    )
+
+
+def test_0x_meta_transaction_marks_a_swap():
+    """A gasless swap of the 0x Settler: a relayer submits what the user
+    signed (executeMetaTxn). As with exec, the call itself marks the swap."""
+    logs = [
+        transfer(10, TOKEN_A, USER, SETTLER, 1000),
+        transfer(11, TOKEN_A, SETTLER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, SETTLER, 998),
+        transfer(13, TOKEN_B, SETTLER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, SETTLER)], meta_txn(USER, TOKEN_B))
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+
+
+def test_0x_meta_transaction_swaps_for_its_signer_not_for_the_pool():
+    """A Uniswap v3 pool pays out before it pulls its input, so the first
+    transfer of the tx is the pool's. The relayer moves nothing, and the
+    swapper is the signer named in the call, not the pool."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, SETTLER, 998),
+        transfer(11, TOKEN_A, USER, POOL, 1000),
+        raw_log(
+            12,
+            POOL,
+            "Swap(address,address,int256,int256,uint160,uint128,int24)",
+            topics=(SETTLER, SETTLER),
+            types=("int256", "int256", "uint160", "uint128", "int24"),
+            values=(1000, -998, 2**96, 10**18, -1),
+        ),
+        transfer(13, TOKEN_B, SETTLER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, SETTLER)], meta_txn(USER, TOKEN_B))
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T11")
+    assert swaps[0].toPayment.endswith("_T13")

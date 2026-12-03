@@ -47,7 +47,29 @@ swap_function_signatures = {
             "tags": ["swap", "0x"],
         }
     ],
+    "0xfd3ad6d4": [  # 0x Settler executeMetaTxn(...), sent by a relayer
+        {
+            "name": "executeMetaTxn",
+            "inputs": [
+                {"name": "slippage", "type": "(address,address,uint256)"},
+                {"name": "actions", "type": "bytes[]"},
+                {"name": "zidAndAffiliate", "type": "bytes32"},
+                {"name": "msgSender", "type": "address"},
+                {"name": "sig", "type": "bytes"},
+            ],
+            "tags": ["swap", "0x"],
+        }
+    ],
 }
+
+
+def get_named_swapper(parsed_input: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The address that the tx itself names as the one that swaps, if any.
+
+    A relayer sends a 0x meta transaction for the user that signed it."""
+    if parsed_input is not None and parsed_input["name"] == "executeMetaTxn":
+        return parsed_input["parameters"]["msgSender"]
+    return None
 
 
 @dataclass
@@ -235,13 +257,18 @@ def get_swap_from_eulerian_path(
     traces: List[Trace],
     logs_raw: List[Dict[str, Any]],
     version: str,
+    swapper: Optional[str] = None,
 ) -> Optional[ExternalSwap]:
-    """Extract swap information from eulerian path analysis."""
+    """Extract swap information from eulerian path analysis.
+
+    swapper: the address that swaps, when the tx names it (get_named_swapper);
+    otherwise it is the sender of the tx or, if that moved nothing, the sender
+    of the first transfer."""
     trace0 = traces[0]
     assert (
         trace0.trace_address == ""
     )  # this means the trace is the first trace of the tx
-    sender = trace0.from_address
+    sender = swapper or trace0.from_address
 
     # get all the amounts outgoing from the sender
     outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
@@ -249,7 +276,7 @@ def get_swap_from_eulerian_path(
     )
 
     # CASE WHERE THE SENDER OF THE TX IS NOT THE SWAPPER
-    if len(outgoing_amounts) == 0 and len(incoming_amounts) == 0:
+    if swapper is None and len(outgoing_amounts) == 0 and len(incoming_amounts) == 0:
         # todo this might not be true if the first transfer is ETH
         sender = transfer_asset_flows[0].from_address
         outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
@@ -441,8 +468,11 @@ def handle_general_swap(
     logs_raw: List[Dict[str, Any]],
     traces: List[Trace],
     visualize: bool = False,
+    swapper: Optional[str] = None,
 ) -> Optional[ExternalSwap]:
-    """Handle general swap detection using graph analysis."""
+    """Handle general swap detection using graph analysis.
+
+    swapper: see get_swap_from_eulerian_path."""
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
@@ -512,7 +542,12 @@ def handle_general_swap(
     # Check if we can find a eulerian path
     if nx.is_eulerian(G):
         return get_swap_from_eulerian_path(
-            all_asset_flows, transfer_asset_flows, traces, logs_raw, version="swap"
+            all_asset_flows,
+            transfer_asset_flows,
+            traces,
+            logs_raw,
+            version="swap",
+            swapper=swapper,
         )
 
     # Handle non-eulerian paths by filtering
@@ -527,6 +562,7 @@ def handle_general_swap(
             traces,
             logs_raw,
             version="swap-prune-dangling-out",
+            swapper=swapper,
         )
 
     # Second filter attempt: Remove edges where the target node has no incoming edges
@@ -564,6 +600,7 @@ def handle_general_swap(
         traces,
         logs_raw,
         version="swap-non-eulerian",
+        swapper=swapper,
     )
 
 
@@ -729,7 +766,11 @@ def get_swap_from_decoded_logs(
     # if strategy == SwapStrategy.ORDER_RECORD:
     #    swaps += [handle_order_record_swap(dlogs, logs_raw)]
     if strategy == SwapStrategy.SWAP:
-        swaps += [handle_general_swap(dlogs, logs_raw, traces, visualize)]
+        swaps += [
+            handle_general_swap(
+                dlogs, logs_raw, traces, visualize, get_named_swapper(parsed_input)
+            )
+        ]
     elif strategy == SwapStrategy.COW_SETTLEMENT:
         swaps += handle_cow_settlement(dlogs, logs_raw, traces)
 
