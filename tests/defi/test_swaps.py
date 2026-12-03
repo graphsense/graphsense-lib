@@ -131,6 +131,8 @@ TX_HASH = bytes.fromhex("ab" * 32)
 USER = "0x" + "aa" * 20
 ROUTER = "0x" + "bb" * 20
 POOL = "0x" + "cc" * 20
+RELAYER = "0x" + "dd" * 20
+MAKER = "0x" + "ee" * 20
 TOKEN_A = "0x" + "a0" * 20
 TOKEN_B = "0x" + "b0" * 20
 
@@ -208,3 +210,37 @@ def test_pancakeswap_v3_pool_swap_is_detected():
     assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
     assert swaps[0].fromPayment.endswith("_T11")
     assert swaps[0].toPayment.endswith("_T10")
+
+
+def test_0x_otc_order_fill_is_detected():
+    """A 0x OTC order filled through a relayer: maker and taker pay each other
+    directly, so only the OtcOrderFilled event of the exchange proxy marks the
+    swap. The relayer moves nothing; the taker sends the first transfer."""
+    logs = [
+        transfer(10, TOKEN_A, USER, MAKER, 1000),
+        transfer(11, TOKEN_B, MAKER, USER, 998),
+        raw_log(
+            12,
+            ROUTER,
+            "OtcOrderFilled(bytes32,address,address,address,address,uint128,uint128)",
+            types=(
+                "bytes32",
+                "address",
+                "address",
+                "address",
+                "address",
+                "uint128",
+                "uint128",
+            ),
+            values=(b"\x01" * 32, MAKER, USER, TOKEN_B, TOKEN_A, 998, 1000),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T10")
+    assert swaps[0].toPayment.endswith("_T11")

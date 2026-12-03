@@ -646,6 +646,29 @@ log_signatures = {
             "tags": ["0x", "exchange", "fill", "swap"],
         }
     ],
+    "0xac75f773e3a92f1a02b12134d65e1f47f8a14eabe4eaf1e24624918e6a8b269f": [
+        {
+            "name": "OtcOrderFilled",
+            "inputs": [
+                {"name": "orderHash", "type": "bytes32", "indexed": False},
+                {"name": "maker", "type": "address", "indexed": False},
+                {"name": "taker", "type": "address", "indexed": False},
+                {"name": "makerToken", "type": "address", "indexed": False},
+                {"name": "takerToken", "type": "address", "indexed": False},
+                {
+                    "name": "makerTokenFilledAmount",
+                    "type": "uint128",
+                    "indexed": False,
+                },
+                {
+                    "name": "takerTokenFilledAmount",
+                    "type": "uint128",
+                    "indexed": False,
+                },
+            ],
+            "tags": ["0x", "otc", "fill", "swap"],
+        }
+    ],
     "0xaeef64b7687b985665b6620c7fa271b6f051a3fbe2bfc366fb9c964602eb6d26": [  # you find this at the receiving side of the bridge
         {
             "name": "BurnCompleted",
