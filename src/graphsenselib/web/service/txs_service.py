@@ -202,21 +202,18 @@ async def get_tx_conversions(
         if not any(row is pair for pair in paired)
         and _is_fill_here(row, result, currency, identifier)
     ]
-    return _routes_beside_swaps(local + kept + paired + fills)
+    return _routes_beside_swaps(local + kept + paired + fills, result.swap_transfers)
 
 
-def _routes_beside_swaps(rows: list[ExternalConversion]) -> list[ExternalConversion]:
-    """`rows` with each bridge row's routes cut where a dex_swap row of the
-    answer names one of their transfers, as the backend cuts its own (D-41):
-    `from_route` keeps what comes after the last such transfer, `to_route`
-    what comes before the first. The swaps here are ours and the routes the
-    backend's, so the backend could not cut them against each other."""
-    named = {
-        transfer.lower().removeprefix("0x")
-        for row in rows
-        if row.conversion_type == "dex_swap"
-        for transfer in (row.from_asset_transfer, row.to_asset_transfer)
-    }
+def _routes_beside_swaps(
+    rows: list[ExternalConversion], named: frozenset[str]
+) -> list[ExternalConversion]:
+    """`rows` with each bridge row's routes cut where a swap of the tx names
+    one of their transfers, as the backend cuts its own (D-41): `from_route`
+    keeps what comes after the last such transfer, `to_route` what comes
+    before the first. The swaps are ours and the routes the backend's, so the
+    backend could not cut them against each other. `named` holds every swap
+    of the tx, so a request for one leg gets the route the tx gets."""
     if not named:
         return rows
     return [
@@ -225,7 +222,7 @@ def _routes_beside_swaps(rows: list[ExternalConversion]) -> list[ExternalConvers
     ]
 
 
-def _cut_routes(row: ExternalConversion, named: set[str]) -> ExternalConversion:
+def _cut_routes(row: ExternalConversion, named: frozenset[str]) -> ExternalConversion:
     source = row.from_route or []
     after = max(
         (i + 1 for i, hop in enumerate(source) if hop.lower() in named), default=0

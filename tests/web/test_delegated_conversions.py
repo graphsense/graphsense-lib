@@ -507,6 +507,15 @@ def test_the_local_half_takes_the_route_only_the_backend_knows():
     assert response.json() == [LOCAL_ROW, {**HALF_ROW, **CUT_FROM_ROUTE}]
 
 
+def test_a_request_for_the_leg_cuts_its_route_as_the_tx_does():
+    """Asked for the leg (_T694), the answer holds no swap row, yet the route
+    is cut where the tx's own swap ends (_T690): the same row as for the tx."""
+    bridge = {**BRIDGE_ROW, **FROM_ROUTE}
+    client, _, _ = make_client(backend_answer=httpx.Response(200, json=[bridge]))
+    response = client.get(f"/eth/txs/{CCTP_BURN}_T694/conversions")
+    assert response.json() == [{**bridge, **CUT_FROM_ROUTE}]
+
+
 def test_a_route_the_swap_takes_whole_is_absent():
     """A route that ends at the swap's output names nothing after it: the row
     answers no route."""

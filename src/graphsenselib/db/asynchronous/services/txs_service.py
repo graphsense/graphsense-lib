@@ -153,6 +153,9 @@ class TxConversions:
     whole_tx: bool = False
     # the bridges the tx may be a fill of (delegated.possible_fills)
     possible_fills: Tuple[str, ...] = ()
+    # the transfers every swap of the tx names, also when a sub-tx request
+    # answers none of them: a bridge route is cut where they are (D-51)
+    swap_transfers: frozenset[str] = frozenset()
 
 
 class TxsService:
@@ -707,4 +710,10 @@ class TxsService:
             half_bridges,
             whole_tx=whole_tx,
             possible_fills=detected.possible_fills,
+            swap_transfers=frozenset(
+                strip_0x(payment).lower()
+                for swap in conversions_gslib
+                if isinstance(swap, ExternalSwap)
+                for payment in (swap.fromPayment, swap.toPayment)
+            ),
         )
