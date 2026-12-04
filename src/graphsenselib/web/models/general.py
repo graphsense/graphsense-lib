@@ -327,9 +327,12 @@ class ExternalConversion(APIModel):
         default=None,
         description=(
             "Bridge rows: the ids (<tx_hash>_T<n>, as in from_asset_transfer) of"
-            " the source tx's token transfers that carried the bridged asset from"
-            " its origin, through router or executor contracts, to the source"
-            " leg's payer, in flow order. Absent when not known or empty."
+            " the source tx's token transfers that carried the bridged asset"
+            " through router or executor contracts to the source leg's payer, in"
+            " flow order, back as far as each payer had one funder that passed"
+            " on what it got. The first transfer's sender is the user only when"
+            " the route reaches the tx's sender; most routes stop earlier, at a"
+            " contract or another account. Absent when not known or empty."
         ),
     )
     to_route: Optional[list[str]] = Field(
