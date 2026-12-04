@@ -61,6 +61,8 @@ class _RecordingTagStore:
 
     def insert_cluster_mappings(self, clusters, fresh=False):
         self.inserts.append((clusters, fresh))
+        # (new, changed): legacy rows count as new, fresh rows as changed
+        return (0, len(clusters)) if fresh else (len(clusters), 0)
 
 
 class _RegimeGraphSense:
@@ -97,14 +99,14 @@ def _run_wp(fresh):
         patch("graphsenselib.tagpack.cli.TagStore", return_value=store),
         patch("graphsenselib.tagpack.cli.GraphSense", return_value=gs),
     ):
-        tp_cli.insert_cluster_mapping_wp(
+        result = tp_cli.insert_cluster_mapping_wp(
             "LTC", {}, args, pd.DataFrame({"address": ["A"]}), fresh
         )
-    return store, gs
+    return store, gs, result
 
 
 def test_worker_dual_writes_marked_network():
-    store, gs = _run_wp(fresh=True)
+    store, gs, _ = _run_wp(fresh=True)
     assert gs.calls == [False, True]
     assert [(f, c["cluster_id"].iloc[0]) for c, f in store.inserts] == [
         (False, 7),
@@ -113,9 +115,26 @@ def test_worker_dual_writes_marked_network():
 
 
 def test_worker_single_writes_unmarked_network():
-    store, gs = _run_wp(fresh=False)
+    store, gs, _ = _run_wp(fresh=False)
     assert gs.calls == [False]
     assert [f for _, f in store.inserts] == [False]
+
+
+def test_worker_reports_what_each_regime_resolved_and_wrote():
+    _, _, result = _run_wp(fresh=True)
+    assert result == (
+        "LTC",
+        {
+            "resolved": 1,
+            "new": 1,
+            "changed": 0,
+            "fresh_resolved": 1,
+            "fresh_new": 0,
+            "fresh_changed": 1,
+        },
+    )
+    _, _, result = _run_wp(fresh=False)
+    assert result == ("LTC", {"resolved": 1, "new": 1, "changed": 0})
 
 
 class _FakeResult:

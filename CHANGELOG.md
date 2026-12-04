@@ -15,8 +15,64 @@ Use one changelog file, but separate entries by track in each release window.
 ### Web API + Python client
 
 #### Added
-- **`is_possible_service` on cluster responses** (`GET /{currency}/clusters/{cluster}`, `GET /{currency}/addresses/{address}/cluster`, embedded neighbor clusters, bulk). The same structural judgment as on address responses, from the same functions: on UTXO networks more than 100 addresses or an in/out degree above 7500, on account networks (where the cluster is the address) the address rules including the tx rate. An address and its cluster now always agree, so a client that loads only clusters no longer needs its own copy of the thresholds. Computed from the cluster row the response is built from: no extra database reads. Absent from older servers and from external backends.
 - **Bridge rows name the transfers around their legs: `from_route`, `to_route`.** Two optional fields on the `bridge_tx` rows of `ExternalConversion` (`GET /{currency}/txs/{tx}/conversions`), each a list of transfer ids in the format of `from_asset_transfer` (`<tx_hash>_T<n>`), in flow order. `from_route` lists the source tx's token transfers that carried the bridged asset through router or executor contracts to the source leg's payer, back as far as each payer had one funder that passed on what it got; its first sender is the user only when the route reaches the tx's sender, and most routes stop earlier, at a contract or another account; `to_route` lists the destination tx's token transfers that carry the paid asset onward from the destination leg's payee. Only an external backend sets them: gs-rest passes them on for the rows it pairs, and a local half row takes the route of the backend's half of the same leg. Rows gs-rest computes itself (THORChain, Symbiosis, local halves) have none. A route never repeats a transfer that a `dex_swap` row of the same answer names: gs-rest cuts the backend's route against its own swap rows, `from_route` after the swap's last named transfer, `to_route` before its first. Absent when empty.
+
+## [2.24.0] - 2026-12-04
+
+`GET /eth/txs/{tx}/conversions` finds swaps through more protocols, and a cluster-mapping run needs less memory and writes only the mappings that changed. The API version stays 2.22.0 (no OpenAPI change, no new Python client).
+
+### Upgrade notes
+- **Run one cluster-mapping rerun with `--recheck-stored-cluster-mappings`** on an existing tagstore after the upgrade: `tagpack-tool sync` with `--rerun-` or `--auto-rerun-cluster-mapping-with-env`, or `tagstore insert-cluster-mappings` with `--update` or `--auto-rerun-if-stale`. Without the flag, a rerun no longer looks up stored legacy and account-model mappings again (see Library, Added).
+
+### Web API + Python client
+
+#### Fixed
+- **`GET /eth/txs/{tx}/conversions` finds swaps through PancakeSwap v3 pools, 0x OTC orders, 1inch limit orders, UniswapX orders and the 0x Settler.** They had no conversion, because the event or the call that marks the swap was not known: `Swap` of the PancakeSwap v3 pools, `OtcOrderFilled` of the 0x Exchange Proxy, `OrderFilled` of the 1inch Limit Order Protocol v3, `Fill` of the UniswapX reactors and, for the 0x Settler, which emits no event that marks a swap, the calls `exec` (0x AllowanceHolder) and `executeMetaTxn`. A tx sent straight to the Settler (`execute`) is found as before, through the events of its pools. All of it is read from the logs and the input of the tx, which the endpoint loads already.
+- **A swap that someone else sends for the user is reported for the user.** A relayer sends a gasless 0x Settler swap (`executeMetaTxn`), and a filler sends the fill of a UniswapX order. The conversion now names the address that signed (`msgSender` of the call, `swapper` of the `Fill` event); it named a pool or the filler, or was missing. Such a tx, and one that fills 1inch orders of one maker, is also no longer skipped when its transfers have the shape of those of an MEV bot. A tx that names several users, or a user without a swap in it, is handled as before.
+- **A swap whose amounts come in several transfers is one conversion with the summed amounts**, e.g. a sell that an aggregator splits over two pools; such a tx had no conversion. The amounts are summed when the address that swaps is the sender of the tx, or is named by the tx, and sends exactly one asset and gets exactly one other asset. `from_asset_transfer` and `to_asset_transfer` point to the first transfer of each side; a request for one of the other transfers of the swap returns no conversion.
+
+### Library
+
+#### Added
+- **A cluster-mapping rerun no longer looks up stored legacy and account-model mappings again.** Legacy clusters never merge between two rebuilds of a keyspace, and on account-model networks an address is its own cluster, so these mappings cannot change. A rerun now looks every address up again only in the fresh clustering; elsewhere only addresses without a stored mapping with a cluster size. It also reads only these addresses. A random sample of 2000 stored mappings per network is compared with the graph datastore first, and a network with a difference is mapped again in full. `--recheck-stored-cluster-mappings` (on `tagpack-tool sync` and `tagstore insert-cluster-mappings`) restores the full lookup: run it once on an existing tagstore after the upgrade and after a rebuild of a keyspace. See `tagpack/docs/README.md`, "What a rerun looks up".
+
+#### Changed
+- **A cluster-mapping run no longer holds all addresses in memory.** It reads them in pages from a server-side cursor and hands them to the workers in batches while it reads. On a test store of 2M addresses the main process peaked at 194 MB in place of 1,035 MB, and the peak no longer grows with the number of addresses. Postgres keeps the addresses of the run in a temporary file (about 60 bytes per address) until the run has read them. The number of batches is now logged at the end of the run. See `tagpack/docs/README.md`, "Memory of a mapping run".
+- **A cluster-mapping run writes a mapping only when it changed, and logs what changed.** A full rerun rewrote every row. On a test store of 2M addresses in which no cluster changed, it now writes 0.3 GB of WAL in place of 1.6 GB, and the mapping tables no longer grow. The `INSERTED/UPDATED <n> cluster mappings` line is replaced by `<NET> cluster mappings: <n> resolved, <n> new, <n> changed` (and `<NET> fresh cluster mappings: ...`) per network. A mapping counts as changed when its cluster id, defining address or size differs. `TagStore.insert_cluster_mappings` returns `(new, changed)`.
+- **`--cluster-staleness-sample-size` (`sync`) and `--staleness-sample-size` (`tagstore insert-cluster-mappings`) must be at least 1.** A value below 1 was accepted and drew no sample.
+
+#### Fixed
+- **Tag summary `best_label`: many mentions no longer outrank one attribution.** Without a best actor, the best label was the label with the most confidence weight, so e.g. 30 dark web crawl mentions at confidence 20 (`tag_type` `mention`) beat one market tag at 90. A mention only says that a web page names the address, so the best label is now taken from the tags other than mentions, and from mentions only if there is nothing else. `label_summary` and its relevance are unchanged. The tagstore ranking-conflict report's `MENTION_WINS` no longer comes up for such addresses.
+- **Parallel tagpack insert no longer logs `KeyboardInterrupt: Received SIGTERM` tracebacks from pool workers.** Leaving the worker pool calls `terminate()`, which sends SIGTERM to workers still waiting for the task queue. They had inherited graphsense-cli's SIGTERM-as-interrupt handler, so each one printed a traceback, mostly after a repo with few or no tagpacks. Forked children now get the default SIGTERM back right at fork (`utils/signals.py`) and exit quietly. Inserts and counts are unchanged, and the main process keeps unwinding on SIGTERM so it still releases its locks.
+- **An address whose cluster size could not be read is no longer flagged as mapped**, so a run without `--update` looks it up again.
+
+## [2.23.1] - 2026-12-02
+
+### Library
+
+#### Fixed
+- **eth delta update failed on duckdb 2.0** (`IO Error: Could not connect to server ... retry quota for '<s3 endpoint>' exhausted: requests to this host keep failing`). The delta-table reads (`DeltaTableConnector._query_blocks`) handed duckdb every file of the table and filtered the partitions only in SQL, so each query sent one HEAD and one GET per file: on a table with 2,650 partitions 5,308 S3 requests for one block. duckdb 1.5 worked through them slowly; duckdb 2.0 sends them in parallel and gives up on the host once its retry quota is used up, which hit eth (the most partitions) first. Only the files of the queried partitions are passed now (`files_of_partitions`): 10 requests for the same query, and the same rows.
+
+## [2.23.0] - 2026-12-02
+
+### Web API + Python client (webapi 2.22.0)
+
+#### Added
+- **`is_possible_service` on cluster responses** (`GET /{currency}/clusters/{cluster}`, `GET /{currency}/addresses/{address}/cluster`, embedded neighbor clusters, bulk). The same structural judgment as on address responses, from the same functions: on UTXO networks more than 100 addresses or an in/out degree above 7500, on account networks (where the cluster is the address) the address rules including the tx rate. An address and its cluster now always agree, so a client that loads only clusters no longer needs its own copy of the thresholds. Computed from the cluster row the response is built from: no extra database reads. Absent from older servers and from external backends.
+- **`token_currency` takes several comma-separated assets** (e.g. `ETH,USDT`, case-insensitive) on the tx lists and links of addresses and clusters and on tx flows; the MCP `list_txs_for` tool takes the same. One asset behaves as before. An empty value now means no filter. In links, the counterparty side stays restricted to the requested assets, so the native asset is read there only when it was requested.
+
+#### Fixed
+- **An MCP client hanging up just as the server starts its reply no longer logs `RuntimeError: No response returned.`** The `/mcp` mount counted the reply as started before it was out. When the disconnect cancelled that send, the start was lost and the mount did not send its 499. It now counts the start only once it is out, and answers this case like the others: an empty 499 and one WARNING (`mcp/disconnect.py`).
+
+### Library
+
+#### Changed
+- **Dependency updates, four of them major versions:** duckdb 2.0, pyarrow 26, gunicorn 27 and python-dateutil 4.0; also deltalake 1.7, fastmcp 4.2 (now the minimum for the `mcp` extra) and new base image digests in the Dockerfile.
+
+## [2.22.1] - 2026-12-02
+
+### Fixed
+- **ZEC ingest from Zebra 7.2.0 nodes.** Zebra 7.2.0 adds `nsmValueBalance` (the NU7 Network Sustainability Mechanism balance) to verbose `getblock` responses, and the strict RPC field check rejected every block with `Unknown RPC fields ['nsmValueBalance']`. The field is not stored and is now ignored like `chainSupply` and `valuePools`. Upgrade the ingest before or together with a Zebra 7.2.0 node.
 
 ## [2.22.0] - 2026-11-25
 

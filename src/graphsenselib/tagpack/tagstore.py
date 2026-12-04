@@ -193,6 +193,10 @@ _LIBPQ_KEEPALIVE = {
 }
 
 
+# Rows per round trip when a long result is read through a server-side cursor.
+STREAM_PAGE_ROWS = 10_000
+
+
 class TagStore(object):
     def __init__(self, url, schema):
         self.conn = connect(
@@ -754,14 +758,53 @@ class TagStore(object):
                 continue
             self.cursor.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {mv}")
 
+    def _stream(self, query, params=None):
+        """The rows of ``query``, read in pages of ``STREAM_PAGE_ROWS``.
+
+        The rows wait on the server in a cursor WITH HOLD: the commit right
+        after its declaration (it also commits what the connection had open)
+        computes them into a temporary file and ends the transaction, so no
+        snapshot stays open while the caller works through them (a cluster
+        mapping run takes hours), and the client holds one page at a time.
+        """
+        with self.conn.cursor(name="tagstore_stream", withhold=True) as cursor:
+            cursor.itersize = STREAM_PAGE_ROWS
+            cursor.execute(query, params)
+            self.conn.commit()
+            yield from cursor
+
     def get_addresses(self, update_existing):
         if update_existing:
-            self.cursor.execute("SELECT address, network FROM address")
+            q = "SELECT address, network FROM address"
         else:
             q = "SELECT address, network FROM address WHERE NOT is_mapped"
-            self.cursor.execute(q)
-        for record in self.cursor:
-            yield record
+        yield from self._stream(q)
+
+    def get_addresses_to_map(self, networks, full_networks):
+        """Addresses for a run that looks up again only what can change.
+
+        Of ``networks``: every address of ``full_networks`` and, of the
+        others, the addresses without a finished legacy mapping. Yields
+        ``(address, network, has_legacy_mapping)``.
+
+        Whether an address has a legacy mapping with a cluster size is read
+        from the mapping table and not from ``address.is_mapped``: earlier
+        versions set that flag also for an address whose mapping was missing
+        or had no size, and no run clears it.
+        """
+        yield from self._stream(
+            """
+            SELECT a.address, a.network, m.address IS NOT NULL
+            FROM address a
+            LEFT JOIN address_cluster_mapping m
+                ON m.network = a.network
+                AND m.address = a.address
+                AND m.gs_cluster_no_addr IS NOT NULL
+            WHERE a.network = ANY(%s)
+                AND (m.address IS NULL OR a.network = ANY(%s))
+            """,
+            (list(networks), list(full_networks)),
+        )
 
     def cluster_mapping_table_exists(self, fresh=False):
         """Whether the regime's mapping table exists.
@@ -815,6 +858,49 @@ class TagStore(object):
             self.cursor.execute(q, (limit_per_network,))
         return self.cursor.fetchall()
 
+    def get_cluster_mapping_random_sample(self, network, limit):
+        """Up to ``limit`` stored legacy mappings of a network, at random.
+
+        Returns rows of (address, gs_cluster_id, gs_cluster_no_addr). Each
+        draw is a random cluster id between the lowest and the highest stored
+        one and takes the next stored mapping from there, through the
+        (network, gs_cluster_id) index: a few index reads per draw, however
+        large the table is. So a cluster gives one address at most, and a
+        cluster after a gap in the ids is drawn more often; good enough to
+        notice that the ids or sizes of a network have moved. A draw that
+        lands on a mapping without a size gives no row: the condition is
+        outside the LIMIT, or a draw would read on through every such mapping
+        up to the next one with a size.
+        """
+        self.cursor.execute(
+            """
+            WITH bounds AS (
+                SELECT min(gs_cluster_id)::bigint AS lo,
+                    max(gs_cluster_id)::bigint AS hi
+                FROM address_cluster_mapping
+                WHERE network = %(network)s
+            ),
+            draws AS (
+                SELECT (lo + floor(random() * (hi - lo + 1)))::bigint AS start_id
+                FROM bounds, generate_series(1, %(limit)s)
+                WHERE lo IS NOT NULL
+            )
+            SELECT DISTINCT m.address, m.gs_cluster_id, m.gs_cluster_no_addr
+            FROM draws d
+            CROSS JOIN LATERAL (
+                SELECT address, gs_cluster_id, gs_cluster_no_addr
+                FROM address_cluster_mapping
+                WHERE network = %(network)s
+                    AND gs_cluster_id >= d.start_id
+                ORDER BY gs_cluster_id
+                LIMIT 1
+            ) m
+            WHERE m.gs_cluster_no_addr IS NOT NULL
+            """,
+            {"network": network, "limit": limit},
+        )
+        return self.cursor.fetchall()
+
     def get_tagstore_composition(self, by_network=False):
         if by_network:
             self.cursor.execute(
@@ -841,27 +927,83 @@ class TagStore(object):
 
     @auto_commit
     def insert_cluster_mappings(self, clusters, fresh=False):
-        if not clusters.empty:
-            q = f"INSERT INTO {_acm_table(fresh)} (address, network, \
-                gs_cluster_id , gs_cluster_def_addr , gs_cluster_no_addr) \
-                VALUES (%s, %s, %s, %s, %s) ON CONFLICT (network, address) \
-                DO UPDATE SET gs_cluster_id = EXCLUDED.gs_cluster_id, \
-                gs_cluster_def_addr = EXCLUDED.gs_cluster_def_addr, \
-                gs_cluster_no_addr = EXCLUDED.gs_cluster_no_addr"
+        """Store the cluster mapping of a batch of addresses.
 
-            cols = [
-                "address",
-                "network",
-                "cluster_id",
-                "cluster_defining_address",
-                "no_addresses",
-            ]
-            data = [
-                tuple(_normalize_db_value(v) for v in row)
-                for row in clusters[cols].itertuples(index=False, name=None)
-            ]
+        Returns ``(new, changed)``: the rows inserted and the rows whose
+        stored mapping differed. A row that is already stored with the same
+        values is only read; rewriting it would add a dead row and WAL, and
+        on a full rerun that is nearly every row.
 
-            execute_batch(self.cursor, q, data)
+        A legacy mapping without a cluster size is not finished: its address
+        loses the ``is_mapped`` flag, so runs that map only what is not
+        mapped yet look it up again.
+        """
+        if clusters.empty:
+            return (0, 0)
+        cols = [
+            "address",
+            "network",
+            "cluster_id",
+            "cluster_defining_address",
+            "no_addresses",
+        ]
+        # One statement must not touch an address twice; the last row wins,
+        # as it did when every row was its own statement.
+        rows = clusters[cols].drop_duplicates(["network", "address"], keep="last")
+        data = [
+            tuple(_normalize_db_value(v) for v in row)
+            for row in rows.itertuples(index=False, name=None)
+        ]
+        # The join drops the rows that are stored with the same values before
+        # they reach the INSERT: ON CONFLICT locks every stored row it meets,
+        # also one that its WHERE then leaves alone, and each lock is a WAL
+        # record and a dirty page. xmax is 0 for a row this statement
+        # inserted and set for one it updated.
+        table = _acm_table(fresh)
+        q = f"""
+            INSERT INTO {table} AS m (address, network,
+                gs_cluster_id, gs_cluster_def_addr, gs_cluster_no_addr)
+            SELECT v.address, v.network, v.gs_cluster_id, v.gs_cluster_def_addr,
+                v.gs_cluster_no_addr
+            FROM (
+                SELECT address, network, gs_cluster_id::integer,
+                    gs_cluster_def_addr, gs_cluster_no_addr::integer
+                FROM (VALUES %s) AS given (address, network, gs_cluster_id,
+                    gs_cluster_def_addr, gs_cluster_no_addr)
+            ) v
+            LEFT JOIN {table} stored
+                ON stored.network = v.network AND stored.address = v.address
+            WHERE stored.address IS NULL
+                OR (stored.gs_cluster_id, stored.gs_cluster_def_addr,
+                    stored.gs_cluster_no_addr)
+                IS DISTINCT FROM (v.gs_cluster_id, v.gs_cluster_def_addr,
+                    v.gs_cluster_no_addr)
+            ON CONFLICT (network, address) DO UPDATE SET
+                gs_cluster_id = EXCLUDED.gs_cluster_id,
+                gs_cluster_def_addr = EXCLUDED.gs_cluster_def_addr,
+                gs_cluster_no_addr = EXCLUDED.gs_cluster_no_addr
+            WHERE (m.gs_cluster_id, m.gs_cluster_def_addr, m.gs_cluster_no_addr)
+                IS DISTINCT FROM (EXCLUDED.gs_cluster_id,
+                    EXCLUDED.gs_cluster_def_addr, EXCLUDED.gs_cluster_no_addr)
+            RETURNING (xmax = 0)
+        """
+        written = execute_values(self.cursor, q, data, page_size=1000, fetch=True)
+        size_unknown = [(row[1], row[0]) for row in data if row[4] is None]
+        if size_unknown and not fresh:
+            execute_values(
+                self.cursor,
+                """
+                UPDATE address a SET is_mapped = false
+                FROM (VALUES %s) AS u (network, address)
+                WHERE a.is_mapped
+                    AND a.network = u.network
+                    AND a.address = u.address
+                """,
+                size_unknown,
+                page_size=1000,
+            )
+        new = sum(1 for (inserted,) in written if inserted)
+        return (new, len(written) - new)
 
     @auto_commit
     def finish_mappings_update(self, keys):
@@ -871,11 +1013,14 @@ class TagStore(object):
         # is not yet present in the graph keyspace), permanently excluding it from
         # future incremental cluster-mapping runs. The join self-heals: such an
         # address stays is_mapped=false and is retried once its mapping exists.
+        # A mapping without a cluster size is not finished either: the size
+        # lookup found no row, so that address is retried too.
         q = "UPDATE address a SET is_mapped=true \
                 FROM address_cluster_mapping m \
                 WHERE NOT a.is_mapped \
                     AND a.network = m.network \
                     AND a.address = m.address \
+                    AND m.gs_cluster_no_addr IS NOT NULL \
                     AND a.network IN %s"
         self.cursor.execute(q, (tuple(keys),))
 
