@@ -117,8 +117,16 @@ class _InlinePool:
     def __exit__(self, *exc):
         return False
 
-    def starmap(self, fn, items):
-        return [fn(*item) for item in items]
+    def apply_async(self, fn, args, callback, error_callback):
+        value = fn(*args)
+        callback(value)
+        return SimpleNamespace(get=lambda: value)
+
+    def close(self):
+        pass
+
+    def join(self):
+        pass
 
 
 def _run(monkeypatch, store, graph, **kwargs):
@@ -441,3 +449,36 @@ def test_fresh_only_keeps_the_mappings_when_no_sampled_address_is_found(
     assert graph.lookups == [("BTC", False, ["b1"])]
     assert store.mappings[False] == {("BTC", "b1"): (7, 3)}
     assert "BTC: none of 1 sampled cluster mappings was found" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "fresh_only, loader",
+    [(False, "get_addresses"), (True, "get_addresses_to_map")],
+    ids=["full rerun", "narrowed rerun"],
+)
+def test_a_run_maps_a_batch_as_soon_as_it_is_full(monkeypatch, fresh_only, loader):
+    # a run after a big load must not hold every address before it maps one
+    store = _Store({("ETH", f"e{i}"): False for i in range(10)})
+    graph = _Graph(legacy={"ETH": {f"e{i}": (i, 1) for i in range(10)}})
+    read, read_at_lookup = [], []
+    rows_of, look_up = getattr(store, loader), graph.get_address_clusters
+
+    def reading(*args):
+        for row in rows_of(*args):
+            read.append(row)
+            yield row
+
+    def looking_up(batch, network, fresh=False):
+        read_at_lookup.append(len(read))
+        return look_up(batch, network, fresh=fresh)
+
+    monkeypatch.setattr(store, loader, reading)
+    monkeypatch.setattr(graph, "get_address_clusters", looking_up)
+
+    _run(monkeypatch, store, graph, batch_size=2, fresh_only=fresh_only)
+
+    assert read_at_lookup == [2, 4, 6, 8, 10]
+    assert [len(addresses) for _, _, addresses in graph.lookups] == [2] * 5
+    assert store.mappings[False] == {
+        (n, a): c for (n, a), c in ((("ETH", f"e{i}"), (i, 1)) for i in range(10))
+    }

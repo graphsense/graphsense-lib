@@ -485,15 +485,14 @@ So a rerun (`--rerun-cluster-mapping-with-env` and the rerun that
   that have no stored legacy mapping with a cluster size. The run reads this
   from the mapping table, not from the `is_mapped` flag of the address.
 
-The run loads only the addresses it looks up, so on a normal night it also
-needs less memory.
+The run reads only the addresses it looks up.
 
 Before it loads the addresses, the run compares a random sample of the stored
 mappings of each network (`--cluster-staleness-sample-size` /
 `--staleness-sample-size`, default 2000) with the graph datastore. If one
 sampled mapping has another cluster id or another size, the network is loaded
-and mapped again in full in the same run: for that network the run needs the
-memory and the time of a full rerun. A size that the graph datastore cannot
+and mapped again in full in the same run: for that network the run takes the
+time of a full rerun. A size that the graph datastore cannot
 give at that moment is not a difference. Sampled mappings that the graph
 datastore does not return are reported in a warning and are not compared. A
 network with no stored mapping in its sample is named in the log. A rerun that
@@ -523,6 +522,17 @@ clustering and for the account-model networks on every run with
 `--recheck-stored-cluster-mappings` that follows no rebuild of a keyspace:
 many changed rows there point to a rebuilt keyspace, a few can come from a
 cluster size that could not be read.
+
+#### Memory of a mapping run
+
+A run does not hold all its addresses. It reads them in pages of 10,000 from
+a cursor `WITH HOLD` and hands them to the workers in batches of 5,000 while
+it reads, at most two batches per worker ahead, so its memory does not grow
+with the number of addresses. The commit after the cursor is declared runs
+the query and ends the transaction: no snapshot stays open while the run
+works, and Postgres keeps the rows in a temporary file (about 60 bytes per
+address) until the run has read them all. A cursor gets no parallel plan, so
+this query can take longer than the same query without a cursor.
 
 ### Remove duplicate tags
 

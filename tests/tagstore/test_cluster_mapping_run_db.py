@@ -8,6 +8,7 @@ the two mapping tables.
 Runs in its own database inside the shared Postgres container.
 """
 
+from types import SimpleNamespace
 import logging
 
 import pandas as pd
@@ -92,8 +93,16 @@ class _InlinePool:
     def __exit__(self, *exc):
         return False
 
-    def starmap(self, fn, items):
-        return [fn(*item) for item in items]
+    def apply_async(self, fn, args, callback, error_callback):
+        value = fn(*args)
+        callback(value)
+        return SimpleNamespace(get=lambda: value)
+
+    def close(self):
+        pass
+
+    def join(self):
+        pass
 
 
 def _load(url, addresses, legacy=None, fresh=None):

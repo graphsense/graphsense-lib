@@ -6,9 +6,10 @@ import pathlib
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import traceback
-from collections import Counter
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import Pool, cpu_count
 
@@ -1956,10 +1957,6 @@ def insert_taxonomy_cli(taxonomy_key, schema, url):  # noqa: F811
     insert_taxonomy()
 
 
-def _split_into_chunks(seq, size):
-    return (seq[pos : pos + size] for pos in range(0, len(seq), size))
-
-
 def check_cluster_mapping_staleness(
     url,
     schema,
@@ -2292,6 +2289,50 @@ def _networks_with_changed_legacy_mappings(tagstore, gs, networks, sample_size):
     return changed
 
 
+def _address_batches(rows, columns, batch_size, networks):
+    """Batches of at most ``batch_size`` rows of one network each, made while
+    the rows come in. Rows of a network not in ``networks`` are left out."""
+    at = columns.index("network")
+    pending = defaultdict(list)
+    for row in rows:
+        network = row[at]
+        if network not in networks:
+            continue
+        batch = pending[network]
+        batch.append(row)
+        if len(batch) == batch_size:
+            del pending[network]
+            yield network, pd.DataFrame(batch, columns=columns)
+    for network in sorted(pending):
+        yield network, pd.DataFrame(pending[network], columns=columns)
+
+
+def _map_in_pool(function, workpackages, processes, in_flight):
+    """``Pool.starmap`` that reads ``workpackages`` as the workers need them.
+
+    At most ``in_flight`` workpackages are handed to the pool and not yet
+    finished. Like ``starmap`` it waits for all of them, then returns their
+    results in order or raises the first error.
+    """
+    free = threading.BoundedSemaphore(in_flight)
+
+    def release(_):
+        free.release()
+
+    results = []
+    with Pool(processes=processes, maxtasksperchild=1) as pool:
+        for workpackage in workpackages:
+            free.acquire()
+            results.append(
+                pool.apply_async(
+                    function, workpackage, callback=release, error_callback=release
+                )
+            )
+        pool.close()
+        pool.join()
+    return [result.get() for result in results]
+
+
 def insert_cluster_mapping(
     url,
     schema,
@@ -2360,36 +2401,35 @@ def insert_cluster_mapping(
                 "differ from the graph datastore (rebuilt keyspace?); mapping "
                 "all their addresses again."
             )
-        df = pd.DataFrame(
-            tagstore.get_addresses_to_map(
-                list(networks), sorted(fresh_networks | legacy_rerun_networks)
-            ),
-            columns=["address", "network", "has_legacy_mapping"],
+        rows = tagstore.get_addresses_to_map(
+            list(networks), sorted(fresh_networks | legacy_rerun_networks)
         )
+        columns = ["address", "network", "has_legacy_mapping"]
     else:
         legacy_rerun_networks = set(networks)
-        df = pd.DataFrame(
-            tagstore.get_addresses(update), columns=["address", "network"]
-        )
+        rows = tagstore.get_addresses(update)
+        columns = ["address", "network"]
 
-    workpackages = []
-    for network, data in df.groupby("network"):
-        if gs.contains_keyspace_mapping(network):
-            for batch in _split_into_chunks(data, batch_size):
-                workpackages.append(
-                    (
-                        network,
-                        ks_mapping,
-                        args,
-                        batch,
-                        network in fresh_networks,
-                        network in legacy_rerun_networks,
-                    )
-                )
+    # The addresses come in pages and go to the workers in batches as they
+    # are read, so the run never holds all of them.
+    mapped_networks = {n for n in networks if gs.contains_keyspace_mapping(n)}
+    workpackages = (
+        (
+            network,
+            ks_mapping,
+            args,
+            batch,
+            network in fresh_networks,
+            network in legacy_rerun_networks,
+        )
+        for network, batch in _address_batches(
+            rows, columns, batch_size, mapped_networks
+        )
+    )
 
     nr_workers = int(cpu_count() / 2)
     logger.info(
-        f"Processing {len(workpackages)} batches for "
+        f"Processing batches of up to {batch_size} addresses for "
         f"{len(networks)} networks on {nr_workers} workers."
         + (
             f" Dual-writing fresh mappings for {sorted(fresh_networks)}."
@@ -2398,8 +2438,12 @@ def insert_cluster_mapping(
         )
     )
 
-    with Pool(processes=nr_workers, maxtasksperchild=1) as pool:
-        processed_workpackages = pool.starmap(insert_cluster_mapping_wp, workpackages)
+    processed_workpackages = _map_in_pool(
+        insert_cluster_mapping_wp,
+        workpackages,
+        processes=nr_workers,
+        in_flight=2 * nr_workers,
+    )
 
     # Per network and regime: the addresses the graph datastore resolved, and
     # how many of their mappings were new or differed from the stored ones.
@@ -2423,7 +2467,8 @@ def insert_cluster_mapping(
     duration = round(time.time() - t0, 2)
     scope = "missing" if not update else "fresh and missing" if fresh_only else "all"
     logger.info(
-        f"Inserted {scope} cluster mappings for {processed_networks} in {duration}s"
+        f"Inserted {scope} cluster mappings for {processed_networks} in {duration}s "
+        f"({len(processed_workpackages)} batches)"
     )
 
 

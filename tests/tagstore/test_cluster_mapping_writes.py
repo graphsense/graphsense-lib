@@ -365,3 +365,43 @@ def test_a_random_sample_of_a_network_without_mappings_is_empty(store):
     _map(store, "BTC", [("b1", 7, 3)])
 
     assert store.get_cluster_mapping_random_sample("LTC", 100) == []
+
+
+# A run after a big load reads hundreds of millions of address rows. The client
+# must hold one page of them at a time, and the server must not keep a snapshot
+# open while the run maps them, which takes hours.
+
+
+@pytest.mark.parametrize(
+    "load",
+    [
+        lambda store: store.get_addresses(update_existing=True),
+        lambda store: store.get_addresses_to_map(["BTC"], ["BTC"]),
+    ],
+    ids=["all addresses", "addresses to map"],
+)
+def test_the_addresses_of_a_run_wait_on_the_server_without_a_snapshot(
+    store, store_url, load
+):
+    for i in range(5):
+        _add(store, "BTC", f"b{i}", False)
+
+    rows = load(store)
+    first = next(rows)
+    with psycopg2.connect(store_url) as other, other.cursor() as cur:
+        cur.execute(
+            "SELECT backend_xmin FROM pg_stat_activity WHERE pid = %s",
+            (store.conn.get_backend_pid(),),
+        )
+        (snapshot_horizon,) = cur.fetchone()
+    other.close()
+    store.cursor.execute("SELECT count(*) FROM pg_cursors WHERE is_holdable")
+    (held_while_reading,) = store.cursor.fetchone()
+    rest = list(rows)
+    store.cursor.execute("SELECT count(*) FROM pg_cursors")
+    (open_after_reading,) = store.cursor.fetchone()
+
+    assert snapshot_horizon is None
+    assert held_while_reading == 1
+    assert open_after_reading == 0
+    assert {first[0], *(row[0] for row in rest)} == {f"b{i}" for i in range(5)}

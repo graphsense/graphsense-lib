@@ -193,6 +193,10 @@ _LIBPQ_KEEPALIVE = {
 }
 
 
+# Rows per round trip when a long result is read through a server-side cursor.
+STREAM_PAGE_ROWS = 10_000
+
+
 class TagStore(object):
     def __init__(self, url, schema):
         self.conn = connect(
@@ -754,14 +758,27 @@ class TagStore(object):
                 continue
             self.cursor.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {mv}")
 
+    def _stream(self, query, params=None):
+        """The rows of ``query``, read in pages of ``STREAM_PAGE_ROWS``.
+
+        The rows wait on the server in a cursor WITH HOLD: the commit right
+        after its declaration (it also commits what the connection had open)
+        computes them into a temporary file and ends the transaction, so no
+        snapshot stays open while the caller works through them (a cluster
+        mapping run takes hours), and the client holds one page at a time.
+        """
+        with self.conn.cursor(name="tagstore_stream", withhold=True) as cursor:
+            cursor.itersize = STREAM_PAGE_ROWS
+            cursor.execute(query, params)
+            self.conn.commit()
+            yield from cursor
+
     def get_addresses(self, update_existing):
         if update_existing:
-            self.cursor.execute("SELECT address, network FROM address")
+            q = "SELECT address, network FROM address"
         else:
             q = "SELECT address, network FROM address WHERE NOT is_mapped"
-            self.cursor.execute(q)
-        for record in self.cursor:
-            yield record
+        yield from self._stream(q)
 
     def get_addresses_to_map(self, networks, full_networks):
         """Addresses for a run that looks up again only what can change.
@@ -775,7 +792,7 @@ class TagStore(object):
         versions set that flag also for an address whose mapping was missing
         or had no size, and no run clears it.
         """
-        self.cursor.execute(
+        yield from self._stream(
             """
             SELECT a.address, a.network, m.address IS NOT NULL
             FROM address a
@@ -788,8 +805,6 @@ class TagStore(object):
             """,
             (list(networks), list(full_networks)),
         )
-        for record in self.cursor:
-            yield record
 
     def cluster_mapping_table_exists(self, fresh=False):
         """Whether the regime's mapping table exists.
