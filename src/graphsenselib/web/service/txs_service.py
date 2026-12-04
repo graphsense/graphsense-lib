@@ -316,7 +316,7 @@ def _with_reason(
     """`half`, with what the backend's half of the same leg adds to it: its
     partial_reason, its transfer id where ours has none (Circle assigns a
     CCTP V2 burn's nonce off chain, so only the backend can name it), its
-    from_route/to_route where ours has none (we never compute them), and the
+    from_route/to_route (ours never has them: we never compute them), and the
     other chain's name where ours says "unknown" (the backend names chains
     neither of us serves: solana, linea)."""
     for row in unpaired:
@@ -325,8 +325,8 @@ def _with_reason(
                 update={
                     "partial_reason": row.partial_reason,
                     "transfer_id": half.transfer_id or row.transfer_id,
-                    "from_route": half.from_route or row.from_route,
-                    "to_route": half.to_route or row.to_route,
+                    "from_route": row.from_route,
+                    "to_route": row.to_route,
                     **{
                         f"{side}_network": getattr(row, f"{side}_network")
                         for side in ("from", "to")
