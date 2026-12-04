@@ -10,7 +10,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
-## [Unreleased]
+## [2.24.0] - 2026-12-04
+
+`GET /eth/txs/{tx}/conversions` finds swaps through more protocols, and a cluster-mapping run needs less memory and writes only the mappings that changed. The API version stays 2.22.0 (no OpenAPI change, no new Python client).
+
+### Upgrade notes
+- **Run one cluster-mapping rerun with `--recheck-stored-cluster-mappings`** on an existing tagstore after the upgrade: `tagpack-tool sync` with `--rerun-` or `--auto-rerun-cluster-mapping-with-env`, or `tagstore insert-cluster-mappings` with `--update` or `--auto-rerun-if-stale`. Without the flag, a rerun no longer looks up stored legacy and account-model mappings again (see Library, Added).
 
 ### Web API + Python client
 
