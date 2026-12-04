@@ -277,6 +277,185 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
             "eth/txs/0xd58399684daca775f09742e76e48395b4c6979fa9d46daaf20d6a97eac7c9272/conversions"
         )
 
+    def assert_dex_swap(
+        self, tx_hash: str, swapper: str, sold: tuple[str, int], bought: tuple[str, int]
+    ):
+        """Assert that the current server reports one conversion for an eth tx:
+        a DEX swap in which `swapper` sold and bought the given (asset, amount).
+
+        For swaps that releases before the fix do not report, or report for
+        another address, so they cannot be compared with the baseline.
+        """
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"eth/txs/{tx_hash}/conversions"
+        )
+        assert len(conversions) == 1, f"expected one conversion, got {conversions}"
+        swap = conversions[0]
+        assert swap["conversion_type"] == "dex_swap"
+        assert swap["from_address"] == swapper
+        assert (swap["from_asset"], int(swap["from_amount"], 16)) == sold
+        assert (swap["to_asset"], int(swap["to_amount"], 16)) == bought
+
+    @pytest.mark.regression
+    def test_conversions_pancakeswap_v3_pool(self):
+        """ETH for USDT through a PancakeSwap v3 pool.
+
+        The Swap event of these pools has two fields more than the one of
+        Uniswap v3, so it has a signature of its own, which was not known.
+        """
+        self.assert_dex_swap(
+            "0x8dc98bff21ed86231b5d717aa0cfe8abee2b259c0151d71c446d53482c4e26d1",
+            swapper="0xa39e3cf6a46a6099eb1836c3ad691231ceb758d4",
+            sold=("native", 8225728415891918),
+            bought=("0xdac17f958d2ee523a2206206994597c13d831ec7", 31150285),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_0x_otc_order(self):
+        """ETH for a token from an OTC order on the 0x Exchange Proxy.
+
+        The only swap event of the tx is OtcOrderFilled, which was not known.
+        """
+        self.assert_dex_swap(
+            "0x3dad6b728df862220485277618a2244cbb290c7fcfec2fe75fbcbd50d15a3bb8",
+            swapper="0x86d9dc0fc8bc5ad48373eeefaff4826a081db114",
+            sold=("native", 2000000000000000000),
+            bought=(
+                "0x1f9840a85d5af5bf1d1762f925bdaddc4201f984",
+                731980937813386093455,
+            ),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_1inch_limit_order(self):
+        """A token for ETH through a 1inch limit order.
+
+        A resolver sends the tx and fills the order; the maker of the order is
+        the address that swaps. The only swap event of the tx that marks it is
+        OrderFilled of the 1inch router, which was not known.
+        """
+        self.assert_dex_swap(
+            "0x42d358b5c650d21ffd26379b8450c2c18fbae47d5694f52ae6e83c238a67684a",
+            swapper="0xdf88f68c58edf72a737e1e6cb2a0722bfed45faa",
+            sold=("0xf939e0a03fb07f59a73314e73794be0e57ac1b4e", 1300000000000000000000),
+            bought=("native", 611533178890044304),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_0x_settler_through_allowance_holder(self):
+        """USDC for ETH through the 0x Settler.
+
+        No event of the tx marks the swap. The call that the tx makes does:
+        exec() of the 0x AllowanceHolder, the entry to the Settler.
+        """
+        self.assert_dex_swap(
+            "0x2387e6ee7c4f8247d402e7752c983c09060ac4501941761da64c4f3490e3e635",
+            swapper="0x7f3b50774834b262bed0318d9c805ece97d8a79a",
+            sold=("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", 7000000),
+            bought=("native", 3845381548329187),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_0x_settler_meta_transaction(self):
+        """A token for ETH through the 0x Settler, as a meta transaction.
+
+        A relayer sends executeMetaTxn() for the user that signed the swap, so
+        the user is not the sender of the tx. Before, the Uniswap v3 pool of
+        the tx was reported as the address that swaps (WETH for the token).
+        """
+        self.assert_dex_swap(
+            "0x18d1270fe92cb72dfb3cc370b0d73554cd6401e08088b5c193041330e57dbe8d",
+            swapper="0x8255da2b3e57acfa068f3b56922531b2214be9f3",
+            sold=("0xf280b16ef293d8e534e370794ef26bf312694126", 13636265228898774),
+            bought=("native", 2065392835467593119),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_uniswapx_order(self):
+        """USDT for USDC through a UniswapX order.
+
+        A filler sends the tx and pays the swapper of the order from its own
+        funds. The only swap event of the tx is Fill of the UniswapX reactor,
+        which names the swapper and was not known.
+        """
+        self.assert_dex_swap(
+            "0xf5f5bd171749fdebc71017cfdcc2e81a03df9d2ee628c0b330b3c72fe5a26d0d",
+            swapper="0x73eabfa9445b28fb4d78fce70fe84577ceb1bd17",
+            sold=("0xdac17f958d2ee523a2206206994597c13d831ec7", 10000000000),
+            bought=("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", 9973532783),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_uniswapx_order_filled_from_a_pool(self):
+        """WETH for a token through a UniswapX order that the filler fills from
+        a Uniswap v2 pool in the same tx.
+
+        The transfers of such a tx have the shape of those of an MEV bot, and a
+        tx with that shape was skipped. Now the swap of the swapper that the
+        Fill event names is reported.
+        """
+        self.assert_dex_swap(
+            "0x6daec6c8fb3f7da39aaaac2ea8edb1acf44872c373308a28750cf61aaa85d7e6",
+            swapper="0x72edc05ef72e1aa84b5de367cd65b48bb6d5bb61",
+            sold=("0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", 184800186274545821),
+            bought=(
+                "0x9f13240c95694f203a94e4670a5c5d742b318e58",
+                656545165783167174641330,
+            ),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_1inch_order_filled_from_pools(self):
+        """A token for USDC through a 1inch limit order that the resolver fills
+        from two pools in the same tx.
+
+        Same shape as the UniswapX order filled from a pool. Now the swap of
+        the maker that the OrderFilled event names is reported.
+        """
+        self.assert_dex_swap(
+            "0x650ee614cc3dcc1a2895a5cbcfa038b6a01deae8da6bb026f625eab9c5bfbd67",
+            swapper="0xb8eb0b168e918b01686d63363db31b9ffc234fbd",
+            sold=(
+                "0x9609b540e5dedddb147abbf9812ade06b1e61b2c",
+                684865480290238587765570,
+            ),
+            bought=("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", 1732328451),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_sell_split_over_two_pools(self):
+        """A token for WETH, split by the router over a Uniswap v2 and a
+        Uniswap v3 pool.
+
+        The sender of the tx sends the token in two transfers and gets WETH in
+        two transfers, where a swap needed exactly one transfer each way. Now
+        the amounts are summed when the sender sends one asset and gets one
+        other asset.
+        """
+        self.assert_dex_swap(
+            "0xf59bbeb6f2e4f6cbbcfcf6cd713d79459f0297f40ffb55506ba55c4f69c1add2",
+            swapper="0x744df86db0e8fae70ed6ba452bccd444ecb49958",
+            sold=(
+                "0xb627a1bf727f578384ba18b2a2b46f4fb924ab3b",
+                177439675088781792750503677,
+            ),
+            bought=("0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", 702471257880409967),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_several_transfers_of_one_asset_are_no_swap(self):
+        """Control for the split sell: a tx of a trading bot whose sender sends
+        ETH and gets ETH, in two transfers each.
+
+        Amounts are summed only for a swap between two different assets, so
+        this tx stays without a conversion.
+        """
+        conversions, _ = get_data_from_endpoint(
+            self.current_url,
+            "eth/txs/0xcb51cc795fccee5df8468c88475be47dda46ba014c4d649a2ecd44d39d5876f2/conversions",
+        )
+        assert conversions == []
+
 
 #    @pytest.mark.regression
 #    def test_conversions_bridge_btc_eth_general(self):

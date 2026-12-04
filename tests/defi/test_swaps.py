@@ -1,7 +1,13 @@
 from eth_abi import encode as abi_encode
+from eth_utils import keccak
 
+from graphsenselib.datatypes.abi import decode_logs_dict
 from graphsenselib.defi.models import Trace
 from graphsenselib.defi.swaps import get_swap_from_decoded_logs
+from graphsenselib.utils.function_call_parser import (
+    function_signatures,
+    parse_function_call,
+)
 
 
 def test_1inch_eth_to_token_swap_is_detected_from_call_and_flows():
@@ -121,3 +127,462 @@ def test_1inch_eth_to_token_swap_is_detected_from_call_and_flows():
     assert result[0].toAmount == token_amount
     assert result[0].fromPayment.endswith("_I0")
     assert result[0].toPayment.endswith("_T1864")
+
+
+# synthetic txs as raw logs, decoded with the signature tables
+
+TX_HASH = bytes.fromhex("ab" * 32)
+USER = "0x" + "aa" * 20
+ROUTER = "0x" + "bb" * 20
+POOL = "0x" + "cc" * 20
+POOL_2 = "0x" + "c2" * 20
+RELAYER = "0x" + "dd" * 20
+MAKER = "0x" + "ee" * 20
+RESOLVER = "0x" + "ef" * 20
+SETTLER = "0x" + "5e" * 20
+FILLER = "0x" + "f1" * 20
+REACTOR = "0x" + "4e" * 20
+FEE_RECIPIENT = "0x" + "fe" * 20
+TOKEN_A = "0x" + "a0" * 20
+TOKEN_B = "0x" + "b0" * 20
+TOKEN_C = "0x" + "c0" * 20
+
+
+def raw_log(log_index, address, signature, topics=(), types=(), values=()):
+    """A log row as stored; topic0 is the hash of the event signature."""
+    return {
+        "tx_hash": TX_HASH,
+        "log_index": log_index,
+        "address": bytes.fromhex(address[2:]),
+        "topics": [keccak(text=signature)]
+        + [bytes.fromhex(topic[2:]).rjust(32, b"\0") for topic in topics],
+        "data": abi_encode(list(types), list(values)),
+    }
+
+
+def transfer(log_index, token, sender, receiver, value):
+    return raw_log(
+        log_index,
+        token,
+        "Transfer(address,address,uint256)",
+        topics=(sender, receiver),
+        types=("uint256",),
+        values=(value,),
+    )
+
+
+def call(trace_index, sender, receiver, value=0, trace_address=""):
+    return Trace(
+        from_address=sender,
+        to_address=receiver,
+        value=value,
+        is_call=True,
+        trace_index=trace_index,
+        trace_address=trace_address,
+    )
+
+
+def function_call(name, types, values):
+    """The input of a tx that calls the function with these values."""
+    selector = keccak(text=f"{name}({','.join(types)})")[:4]
+    return selector + abi_encode(list(types), list(values))
+
+
+def detect(logs_raw, traces, transaction_input=None):
+    dlogs, raw = zip(*decode_logs_dict(logs_raw))
+    return get_swap_from_decoded_logs(
+        list(dlogs), list(raw), traces, transaction_input=transaction_input
+    )
+
+
+def test_pancakeswap_v3_pool_swap_is_detected():
+    """The Swap event of a PancakeSwap v3 pool has two fields more than
+    Uniswap v3's (the protocol fees), so it has a topic of its own."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, USER, 998),
+        transfer(11, TOKEN_A, USER, POOL, 1000),
+        raw_log(
+            12,
+            POOL,
+            "Swap(address,address,int256,int256,uint160,uint128,int24,uint128,uint128)",
+            topics=(ROUTER, USER),
+            types=(
+                "int256",
+                "int256",
+                "uint160",
+                "uint128",
+                "int24",
+                "uint128",
+                "uint128",
+            ),
+            values=(1000, -998, 2**96, 10**18, -1, 0, 0),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T11")
+    assert swaps[0].toPayment.endswith("_T10")
+
+
+def test_0x_otc_order_fill_is_detected():
+    """A 0x OTC order filled through a relayer: maker and taker pay each other
+    directly, so only the OtcOrderFilled event of the exchange proxy marks the
+    swap. The relayer moves nothing; the taker sends the first transfer."""
+    logs = [
+        transfer(10, TOKEN_A, USER, MAKER, 1000),
+        transfer(11, TOKEN_B, MAKER, USER, 998),
+        raw_log(
+            12,
+            ROUTER,
+            "OtcOrderFilled(bytes32,address,address,address,address,uint128,uint128)",
+            types=(
+                "bytes32",
+                "address",
+                "address",
+                "address",
+                "address",
+                "uint128",
+                "uint128",
+            ),
+            values=(b"\x01" * 32, MAKER, USER, TOKEN_B, TOKEN_A, 998, 1000),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T10")
+    assert swaps[0].toPayment.endswith("_T11")
+
+
+def test_1inch_limit_order_fill_is_detected():
+    """A 1inch limit order filled by a resolver from its own funds: no pool
+    is involved, so only the OrderFilled event of the 1inch router marks the
+    swap. The account that sends the tx moves nothing; the maker of the order
+    sends the first transfer."""
+    logs = [
+        raw_log(
+            10,
+            ROUTER,
+            "OrderFilled(address,bytes32,uint256)",
+            topics=(USER,),
+            types=("bytes32", "uint256"),
+            values=(b"\x01" * 32, 0),
+        ),
+        transfer(11, TOKEN_A, USER, RESOLVER, 1000),
+        transfer(12, TOKEN_B, RESOLVER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, RESOLVER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T11")
+    assert swaps[0].toPayment.endswith("_T12")
+
+
+def test_0x_allowance_holder_call_marks_a_swap():
+    """A swap of the 0x Settler, entered through the AllowanceHolder (exec).
+    The Settler fills from any liquidity source, whether its events are known
+    or not, so the call itself marks the swap."""
+    logs = [
+        transfer(10, TOKEN_A, USER, SETTLER, 1000),
+        transfer(11, TOKEN_A, SETTLER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, SETTLER, 998),
+        transfer(13, TOKEN_B, SETTLER, USER, 998),
+    ]
+    tx_input = function_call(
+        "exec",
+        ("address", "address", "uint256", "address", "bytes"),
+        (SETTLER, TOKEN_A, 1000, SETTLER, b"\x01"),
+    )
+
+    swaps = detect(logs, [call(0, USER, ROUTER)], tx_input)
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T10")
+    assert swaps[0].toPayment.endswith("_T13")
+
+
+def test_a_call_that_only_marks_a_swap_is_not_parsed_for_the_tx_endpoints():
+    """The tx endpoints decode the input with function_signatures. The calls
+    that only mark a swap are not in that table, so their answers stay as
+    they are."""
+    tx_input = function_call(
+        "exec",
+        ("address", "address", "uint256", "address", "bytes"),
+        (SETTLER, TOKEN_A, 1000, SETTLER, b"\x01"),
+    )
+
+    assert parse_function_call(tx_input, function_signatures) is None
+
+
+META_TXN = (
+    "executeMetaTxn",
+    ("(address,address,uint256)", "bytes[]", "bytes32", "address", "bytes"),
+)
+
+
+def meta_txn(signer, buy_token):
+    """The input of a 0x Settler swap that a relayer submits for its signer."""
+    return function_call(
+        *META_TXN,
+        ((signer, buy_token, 990), [b"\x01"], b"\x02" * 32, signer, b"\x03"),
+    )
+
+
+def test_0x_meta_transaction_marks_a_swap():
+    """A gasless swap of the 0x Settler: a relayer submits what the user
+    signed (executeMetaTxn). As with exec, the call itself marks the swap."""
+    logs = [
+        transfer(10, TOKEN_A, USER, SETTLER, 1000),
+        transfer(11, TOKEN_A, SETTLER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, SETTLER, 998),
+        transfer(13, TOKEN_B, SETTLER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, SETTLER)], meta_txn(USER, TOKEN_B))
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+
+
+def test_0x_meta_transaction_swaps_for_its_signer_not_for_the_pool():
+    """A Uniswap v3 pool pays out before it pulls its input, so the first
+    transfer of the tx is the pool's. The relayer moves nothing, and the
+    swapper is the signer named in the call, not the pool."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, SETTLER, 998),
+        transfer(11, TOKEN_A, USER, POOL, 1000),
+        raw_log(
+            12,
+            POOL,
+            "Swap(address,address,int256,int256,uint160,uint128,int24)",
+            topics=(SETTLER, SETTLER),
+            types=("int256", "int256", "uint160", "uint128", "int24"),
+            values=(1000, -998, 2**96, 10**18, -1),
+        ),
+        transfer(13, TOKEN_B, SETTLER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, SETTLER)], meta_txn(USER, TOKEN_B))
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T11")
+    assert swaps[0].toPayment.endswith("_T13")
+
+
+def test_uniswapx_fill_is_the_swap_of_the_swapper_of_the_order():
+    """A filler fills a UniswapX order from its own funds: no pool is
+    involved, so only the Fill event of the reactor marks the swap. The
+    filler sends the tx and also pays the fee of the order; the swap is the
+    one of the swapper that the event names, not the one of the filler."""
+    logs = [
+        transfer(10, TOKEN_A, USER, FILLER, 1000),
+        transfer(11, TOKEN_B, FILLER, USER, 998),
+        transfer(12, TOKEN_B, FILLER, FEE_RECIPIENT, 2),
+        raw_log(
+            13,
+            REACTOR,
+            "Fill(bytes32,address,address,uint256)",
+            topics=("0x" + "01" * 32, FILLER, USER),
+            types=("uint256",),
+            values=(7,),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, FILLER, REACTOR)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T10")
+    assert swaps[0].toPayment.endswith("_T11")
+
+
+def test_named_swapper_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
+    """The sender only pays in: it sends a few wei to its own contract, which
+    then trades. Such a tx is normally the arbitrage of an MEV bot and no
+    swap is reported. Here the contract fills a UniswapX order, and the Fill
+    event names the swapper."""
+    logs = [
+        transfer(10, TOKEN_A, FILLER, POOL, 900),
+        transfer(11, TOKEN_B, POOL, FILLER, 1000),
+        transfer(12, TOKEN_A, USER, FILLER, 1000),
+        transfer(13, TOKEN_B, FILLER, USER, 998),
+        raw_log(
+            14,
+            REACTOR,
+            "Fill(bytes32,address,address,uint256)",
+            topics=("0x" + "01" * 32, FILLER, USER),
+            types=("uint256",),
+            values=(7,),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, FILLER, value=77)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T12")
+    assert swaps[0].toPayment.endswith("_T13")
+
+
+def test_sender_swap_is_found_when_the_named_swapper_did_not_swap():
+    """Any contract can emit a Fill event, so the address that it names can
+    be one that moves nothing in the tx. The swap of the sender is then found
+    as in a tx that names nobody."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, USER, 998),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        raw_log(
+            13,
+            REACTOR,
+            "Fill(bytes32,address,address,uint256)",
+            topics=("0x" + "01" * 32, FILLER, MAKER),
+            types=("uint256",),
+            values=(7,),
+        ),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+
+
+def test_1inch_order_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
+    """A resolver fills a 1inch order through a pool and sends a few wei to
+    its own contract, like an MEV bot. The swap is the one of the maker of
+    the order, named in the OrderFilled event."""
+    logs = [
+        raw_log(
+            10,
+            ROUTER,
+            "OrderFilled(address,bytes32,uint256)",
+            topics=(USER,),
+            types=("bytes32", "uint256"),
+            values=(b"\x01" * 32, 0),
+        ),
+        transfer(11, TOKEN_A, USER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, RESOLVER, 1000),
+        transfer(13, TOKEN_B, RESOLVER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, RESOLVER, value=77)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+    assert swaps[0].fromPayment.endswith("_T11")
+    assert swaps[0].toPayment.endswith("_T13")
+
+
+def uniswap_v2_swap(log_index, pool, sender, receiver):
+    return raw_log(
+        log_index,
+        pool,
+        "Swap(address,uint256,uint256,uint256,uint256,address)",
+        topics=(sender, receiver),
+        types=("uint256", "uint256", "uint256", "uint256"),
+        values=(1, 0, 0, 1),
+    )
+
+
+def test_sell_split_over_two_routes_is_one_swap_of_the_sums():
+    """An aggregator splits a sell over two pools: the user sends the sell
+    token in two transfers and gets the buy token in two transfers. That is
+    one swap of the two sums; its payments are the first transfer of each
+    side."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 600),
+        transfer(11, TOKEN_B, POOL, USER, 590),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        transfer(13, TOKEN_A, USER, POOL_2, 400),
+        transfer(14, TOKEN_B, POOL_2, USER, 395),
+        uniswap_v2_swap(15, POOL_2, ROUTER, USER),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 985)
+    assert swaps[0].fromPayment.endswith("_T10")
+    assert swaps[0].toPayment.endswith("_T11")
+
+
+def test_guessed_swapper_with_several_transfers_is_no_swap():
+    """The sender of the tx moves nothing itself, so the swapper can only be
+    guessed: the sender of the first transfer. Here that is a pool that pays
+    out twice and is paid twice, a contract in the middle. Sums are only
+    taken for a swapper that is known."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, ROUTER, 590),
+        transfer(11, TOKEN_A, ROUTER, POOL, 600),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+        transfer(13, TOKEN_B, POOL, ROUTER, 395),
+        transfer(14, TOKEN_A, ROUTER, POOL, 400),
+        uniswap_v2_swap(15, POOL, ROUTER, ROUTER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_several_transfers_of_the_same_asset_both_ways_are_no_swap():
+    """The sender of an arbitrage sends ether along and gets it back together
+    with its profit. It only moves ether, in several transfers; summing them
+    would make a swap of ether for ether."""
+    logs = [
+        transfer(10, TOKEN_A, ROUTER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, ROUTER, 998),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+    ]
+    traces = [
+        call(0, USER, ROUTER, value=50),
+        call(1, ROUTER, USER, value=50, trace_address="0"),
+        call(2, ROUTER, USER, value=7, trace_address="1"),
+    ]
+
+    assert detect(logs, traces) == []
+
+
+def test_two_assets_on_one_side_are_not_one_swap():
+    """The user sells two tokens for one in a single tx. There is no single
+    sell asset, so no swap is reported."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 600),
+        transfer(11, TOKEN_B, POOL, USER, 590),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        transfer(13, TOKEN_C, USER, POOL_2, 400),
+        transfer(14, TOKEN_B, POOL_2, USER, 395),
+        uniswap_v2_swap(15, POOL_2, ROUTER, USER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []

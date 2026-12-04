@@ -420,6 +420,23 @@ log_signatures = {
             "tags": ["uniswap_v3", "swap"],
         },
     ],
+    "0x19b47279256b2a23a1665c810c8d55a1758940ee09377d4f8d26497a3577dc83": [
+        {
+            "name": "Swap",
+            "inputs": [
+                {"name": "sender", "type": "address", "indexed": True},
+                {"name": "recipient", "type": "address", "indexed": True},
+                {"name": "amount0", "type": "int256", "indexed": False},
+                {"name": "amount1", "type": "int256", "indexed": False},
+                {"name": "sqrtPriceX96", "type": "uint160", "indexed": False},
+                {"name": "liquidity", "type": "uint128", "indexed": False},
+                {"name": "tick", "type": "int24", "indexed": False},
+                {"name": "protocolFeesToken0", "type": "uint128", "indexed": False},
+                {"name": "protocolFeesToken1", "type": "uint128", "indexed": False},
+            ],
+            "tags": ["pancakeswap_v3", "swap"],
+        },
+    ],
     "0x1bb43f2da90e35f7b0cf38521ca95a49e68eb42fac49924930a5bd73cdf7576c": [
         {
             "name": "OrderRecord",
@@ -627,6 +644,54 @@ log_signatures = {
                 {"name": "takerAssetData", "type": "bytes", "indexed": False},
             ],
             "tags": ["0x", "exchange", "fill", "swap"],
+        }
+    ],
+    "0xac75f773e3a92f1a02b12134d65e1f47f8a14eabe4eaf1e24624918e6a8b269f": [
+        {
+            "name": "OtcOrderFilled",
+            "inputs": [
+                {"name": "orderHash", "type": "bytes32", "indexed": False},
+                {"name": "maker", "type": "address", "indexed": False},
+                {"name": "taker", "type": "address", "indexed": False},
+                {"name": "makerToken", "type": "address", "indexed": False},
+                {"name": "takerToken", "type": "address", "indexed": False},
+                {
+                    "name": "makerTokenFilledAmount",
+                    "type": "uint128",
+                    "indexed": False,
+                },
+                {
+                    "name": "takerTokenFilledAmount",
+                    "type": "uint128",
+                    "indexed": False,
+                },
+            ],
+            "tags": ["0x", "otc", "fill", "swap"],
+        }
+    ],
+    # 1inch Limit Order Protocol v3; v4 orders have another event without maker
+    "0xb9ed0243fdf00f0545c63a0af8850c090d86bb46682baec4bf3c496814fe4f02": [
+        {
+            "name": "OrderFilled",
+            "inputs": [
+                {"name": "maker", "type": "address", "indexed": True},
+                {"name": "orderHash", "type": "bytes32", "indexed": False},
+                {"name": "remaining", "type": "uint256", "indexed": False},
+            ],
+            "tags": ["1inch", "limit-order", "fill", "swap"],
+        }
+    ],
+    # UniswapX reactors, one per filled order
+    "0x78ad7ec0e9f89e74012afa58738b6b661c024cb0fd185ee2f616c0a28924bd66": [
+        {
+            "name": "Fill",
+            "inputs": [
+                {"name": "orderHash", "type": "bytes32", "indexed": True},
+                {"name": "filler", "type": "address", "indexed": True},
+                {"name": "swapper", "type": "address", "indexed": True},
+                {"name": "nonce", "type": "uint256", "indexed": False},
+            ],
+            "tags": ["uniswapx", "fill", "swap"],
         }
     ],
     "0xaeef64b7687b985665b6620c7fa271b6f051a3fbe2bfc366fb9c964602eb6d26": [  # you find this at the receiving side of the bridge
