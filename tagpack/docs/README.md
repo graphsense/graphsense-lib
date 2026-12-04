@@ -420,7 +420,8 @@ into the tagstore database:
 
     graphsense-cli tagpack-tool tagstore insert-cluster-mappings -d $CASSANDRA_HOST -f ks_map.json
 
-To update ALL cluster-mappings in your tagstore, add the `--update` flag:
+To update the cluster mappings in your tagstore, add the `--update` flag
+(what it looks up again: see "What a rerun looks up" below):
 
     graphsense-cli tagpack-tool tagstore insert-cluster-mappings --update -d $CASSANDRA_HOST -f ks_map.json
 
@@ -462,33 +463,28 @@ Diagnostic-only check (no DB writes), prints a per-network divergence table:
 Sampling is biased toward large clusters because that's where stale
 `cluster_id`s are most user-visible. Drift confined to small clusters won't
 trigger a rerun, so a periodic unconditional `--rerun-cluster-mapping-with-env`
-(e.g. weekly cron) is still recommended as a backstop. The existing
+(e.g. weekly cron) is still recommended as a backstop; to look up the stored
+legacy mappings again too, add `--recheck-stored-cluster-mappings`. The existing
 `--rerun-cluster-mapping-with-env` and `--run-cluster-mapping-with-env` flags
 are unchanged and still bypass the staleness check.
 
-#### Rerun of the fresh clustering only
+#### What a rerun looks up
 
-A full rerun looks every tagged address up again, but most mappings cannot
-change. In the legacy clustering a cluster keeps its id and its size until
-its keyspace is rebuilt, and on account-model networks (`ETH`/`TRX`) an
-address is its own cluster. Only the fresh clustering merges clusters as the
-chain grows.
+Most mappings cannot change. In the legacy clustering a cluster keeps its id
+and its size until its keyspace is rebuilt: the delta update gives a new
+address a new cluster of its own and never merges legacy clusters. On
+account-model networks (`ETH`/`TRX`) an address is its own cluster. Only the
+fresh clustering merges clusters as the chain grows.
 
-`--cluster-rerun-fresh-only` (on `sync`) and `--update-fresh-only` (on
-`tagstore insert-cluster-mappings`) narrow a rerun to that part:
+So a rerun (`--rerun-cluster-mapping-with-env` and the rerun that
+`--auto-rerun-cluster-mapping-with-env` starts on `sync`, `--update` and
+`--auto-rerun-if-stale` on `tagstore insert-cluster-mappings`) looks up:
 
-    graphsense-cli tagpack-tool sync \
-        --rerun-cluster-mapping-with-env <env> \
-        --cluster-rerun-fresh-only
+- every address of a network with fresh clustering, in the fresh clustering;
+- in the legacy clustering and on account-model networks, only the addresses
+  that have no stored legacy mapping with a cluster size. The run reads this
+  from the mapping table, not from the `is_mapped` flag of the address.
 
-    graphsense-cli tagpack-tool tagstore insert-cluster-mappings \
-        --use-gs-lib-config-env <env> \
-        --update --update-fresh-only
-
-Every address of a network with fresh clustering is looked up again there.
-In the legacy clustering and on account-model networks only the addresses
-that have no legacy mapping with a cluster size are looked up. The run reads
-this from the mapping table, not from the `is_mapped` flag of the address.
 The run loads only the addresses it looks up, so on a normal night it also
 needs less memory.
 
@@ -500,28 +496,33 @@ and mapped again in full in the same run: for that network the run needs the
 memory and the time of a full rerun. A size that the graph datastore cannot
 give at that moment is not a difference. Sampled mappings that the graph
 datastore does not return are reported in a warning and are not compared. A
-network with no stored mapping in its sample is named in the log.
+network with no stored mapping in its sample is named in the log. A rerun that
+the staleness check starts looks everything up again when the check found a
+stored legacy mapping that differs, also below its threshold.
 
-What the flag does not do:
+To look up every stored mapping again, add `--recheck-stored-cluster-mappings`:
 
-- It does not look again at a stored legacy or account-model mapping that
-  has a cluster size, apart from the sample. The sample is a safety net, not
-  a proof: after a rebuild of a keyspace, run once without the flag.
-- It does not replace a periodic full rerun as a backstop (see above). Run
-  that one without the flag.
-- It does not narrow a rerun that `--auto-rerun-cluster-mapping-with-env` /
-  `--auto-rerun-if-stale` starts when the staleness check found a stored
-  legacy mapping that differs, also below its threshold.
+    graphsense-cli tagpack-tool sync \
+        --rerun-cluster-mapping-with-env <env> \
+        --recheck-stored-cluster-mappings
 
-Before you switch the flag on, read the logs of full reruns. A run reports
-per network and clustering how many mappings were new and how many changed.
-A mapping counts as changed when its cluster id, its defining address or its
-size differs from the stored one, also when the size was unknown in one of
-the two runs. The flag relies on `0 changed` for the legacy clustering and
-for the account-model networks on every night without a rebuild of a
-keyspace: many changed rows there point to a rebuilt keyspace, a few can come
-from a cluster size that could not be read. One such night is evidence, not
-proof, so read these lines over several nights.
+    graphsense-cli tagpack-tool tagstore insert-cluster-mappings \
+        --use-gs-lib-config-env <env> \
+        --update --recheck-stored-cluster-mappings
+
+Use it once after a rebuild of a keyspace, once when you first run this
+version on a tagstore whose mappings older versions wrote, and for a periodic
+backstop. The sample is a safety net, not a proof: it can miss a few wrong
+rows among many.
+
+Each run reports per network and clustering how many mappings were new and
+how many changed. A mapping counts as changed when its cluster id, its
+defining address or its size differs from the stored one, also when the size
+was unknown in one of the two runs. Expect `0 changed` for the legacy
+clustering and for the account-model networks on every run with
+`--recheck-stored-cluster-mappings` that follows no rebuild of a keyspace:
+many changed rows there point to a rebuilt keyspace, a few can come from a
+cluster size that could not be read.
 
 ### Remove duplicate tags
 

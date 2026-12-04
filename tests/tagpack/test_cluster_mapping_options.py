@@ -59,18 +59,8 @@ def _insert_cluster_mappings(*options):
     )
 
 
-def test_update_looks_everything_up_again_by_default(runs):
-    result = _insert_cluster_mappings("--update")
-
-    assert result.exit_code == 0, result.output
-    assert runs[0]["update"] is True
-    assert runs[0]["fresh_only"] is False
-
-
-def test_update_fresh_only_narrows_an_update(runs):
-    result = _insert_cluster_mappings(
-        "--update", "--update-fresh-only", "--staleness-sample-size", "50"
-    )
+def test_update_is_narrowed_by_default(runs):
+    result = _insert_cluster_mappings("--update", "--staleness-sample-size", "50")
 
     assert result.exit_code == 0, result.output
     assert runs[0]["update"] is True
@@ -78,8 +68,16 @@ def test_update_fresh_only_narrows_an_update(runs):
     assert runs[0]["sample_size"] == 50
 
 
-def test_update_fresh_only_alone_is_a_usage_error(runs):
-    result = _insert_cluster_mappings("--update-fresh-only")
+def test_recheck_stored_looks_everything_up_again(runs):
+    result = _insert_cluster_mappings("--update", "--recheck-stored-cluster-mappings")
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is True
+    assert runs[0]["fresh_only"] is False
+
+
+def test_recheck_stored_alone_is_a_usage_error(runs):
+    result = _insert_cluster_mappings("--recheck-stored-cluster-mappings")
 
     assert result.exit_code == 2
     assert "needs --update or --auto-rerun-if-stale" in result.output
@@ -89,9 +87,7 @@ def test_update_fresh_only_alone_is_a_usage_error(runs):
 @pytest.mark.parametrize("size", ["0", "-5"])
 def test_a_sample_size_below_one_is_a_usage_error(runs, size):
     # no draw would mean no sample, and the rerun would trust every mapping
-    result = _insert_cluster_mappings(
-        "--update", "--update-fresh-only", "--staleness-sample-size", size
-    )
+    result = _insert_cluster_mappings("--update", "--staleness-sample-size", size)
 
     assert result.exit_code == 2
     assert "--staleness-sample-size" in result.output
@@ -99,28 +95,34 @@ def test_a_sample_size_below_one_is_a_usage_error(runs, size):
 
 
 @pytest.mark.parametrize("rate, updates", [(0.5, True), (0.0, False)])
-def test_update_fresh_only_narrows_the_update_a_stale_sample_starts(
-    runs, monkeypatch, rate, updates
-):
+def test_the_update_a_stale_sample_starts_is_narrowed(runs, monkeypatch, rate, updates):
     _stale(monkeypatch, rate)
 
-    result = _insert_cluster_mappings("--auto-rerun-if-stale", "--update-fresh-only")
+    result = _insert_cluster_mappings("--auto-rerun-if-stale")
 
     assert result.exit_code == 0, result.output
     assert runs[0]["update"] is updates
     assert runs[0]["fresh_only"] is updates
 
 
-def test_update_fresh_only_does_not_narrow_an_update_for_stale_legacy_mappings(
-    runs, monkeypatch, caplog
-):
+def test_recheck_stored_keeps_the_update_a_stale_sample_starts_full(runs, monkeypatch):
+    _stale(monkeypatch, 0.5)
+
+    result = _insert_cluster_mappings(
+        "--auto-rerun-if-stale", "--recheck-stored-cluster-mappings"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert runs[0]["update"] is True
+    assert runs[0]["fresh_only"] is False
+
+
+def test_an_update_for_stale_legacy_mappings_is_not_narrowed(runs, monkeypatch, caplog):
     # the staleness check found what the narrowed update would only sample for
     _stale(monkeypatch, 0.5, regime="BTC")
 
     with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
-        result = _insert_cluster_mappings(
-            "--auto-rerun-if-stale", "--update-fresh-only"
-        )
+        result = _insert_cluster_mappings("--auto-rerun-if-stale")
 
     assert result.exit_code == 0, result.output
     assert runs[0]["update"] is True
@@ -135,7 +137,7 @@ def test_one_differing_legacy_mapping_below_the_threshold_keeps_the_update_full(
     # network again in full for one differing mapping in its own sample
     _check_finds(monkeypatch, {"BTC": 3, "BTC[fresh]": 50})
 
-    result = _insert_cluster_mappings("--auto-rerun-if-stale", "--update-fresh-only")
+    result = _insert_cluster_mappings("--auto-rerun-if-stale")
 
     assert result.exit_code == 0, result.output
     assert runs[0]["update"] is True
@@ -148,7 +150,7 @@ def test_a_threshold_of_zero_narrows_the_update_when_no_legacy_mapping_differs(
     _check_finds(monkeypatch, {"BTC": 0, "BTC[fresh]": 0})
 
     result = _insert_cluster_mappings(
-        "--auto-rerun-if-stale", "--update-fresh-only", "--staleness-threshold", "0"
+        "--auto-rerun-if-stale", "--staleness-threshold", "0"
     )
 
     assert result.exit_code == 0, result.output
@@ -160,7 +162,7 @@ def test_a_narrowed_update_is_not_announced_as_a_full_one(runs, monkeypatch, cap
     _stale(monkeypatch, 0.5)
 
     with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
-        _insert_cluster_mappings("--auto-rerun-if-stale", "--update-fresh-only")
+        _insert_cluster_mappings("--auto-rerun-if-stale")
 
     assert "updating the fresh clustering only" in caplog.text
     assert "full update" not in caplog.text
@@ -206,37 +208,42 @@ def _sync_impl(tmp_path, **options):
     )
 
 
-def test_sync_reruns_everything_by_default(tmp_path, mapping_step):
+def test_sync_narrows_a_rerun_by_default(tmp_path, mapping_step):
     _sync_impl(tmp_path, rerun_cluster_mapping_with_env="prod")
 
     assert mapping_step[0]["update"] is True
-    assert mapping_step[0]["update_fresh_only"] is False
-
-
-def test_sync_hands_fresh_only_and_the_sample_size_to_a_rerun(tmp_path, mapping_step):
-    _sync_impl(
-        tmp_path, rerun_cluster_mapping_with_env="prod", cluster_rerun_fresh_only=True
-    )
-
-    assert mapping_step[0]["update"] is True
-    assert mapping_step[0]["update_fresh_only"] is True
+    assert mapping_step[0]["recheck_stored_cluster_mappings"] is False
     assert mapping_step[0]["staleness_sample_size"] == 10
 
 
+def test_sync_rechecks_the_stored_mappings_on_request(tmp_path, mapping_step):
+    _sync_impl(
+        tmp_path,
+        rerun_cluster_mapping_with_env="prod",
+        recheck_stored_cluster_mappings=True,
+    )
+
+    assert mapping_step[0]["update"] is True
+    assert mapping_step[0]["recheck_stored_cluster_mappings"] is True
+
+
+def test_sync_maps_new_addresses_only_without_a_rerun(tmp_path, mapping_step):
+    _sync_impl(tmp_path, run_cluster_mapping_with_env="prod")
+
+    assert mapping_step[0]["update"] is False
+    assert mapping_step[0]["recheck_stored_cluster_mappings"] is False
+
+
 @pytest.mark.parametrize("rate, reruns", [(0.5, True), (0.0, False)])
-def test_sync_fresh_only_follows_the_staleness_decision(
+def test_sync_narrows_the_rerun_the_staleness_check_starts(
     tmp_path, mapping_step, monkeypatch, rate, reruns
 ):
     _stale(monkeypatch, rate)
 
-    _sync_impl(
-        tmp_path,
-        auto_rerun_cluster_mapping_with_env="prod",
-        cluster_rerun_fresh_only=True,
-    )
+    _sync_impl(tmp_path, auto_rerun_cluster_mapping_with_env="prod")
 
     assert mapping_step[0]["update"] is reruns
-    assert mapping_step[0]["update_fresh_only"] is reruns
+    assert mapping_step[0]["recheck_stored_cluster_mappings"] is False
 
 
 def test_sync_does_not_narrow_a_rerun_for_stale_legacy_mappings(
@@ -245,14 +252,10 @@ def test_sync_does_not_narrow_a_rerun_for_stale_legacy_mappings(
     _stale(monkeypatch, 0.5, regime="BTC")
 
     with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
-        _sync_impl(
-            tmp_path,
-            auto_rerun_cluster_mapping_with_env="prod",
-            cluster_rerun_fresh_only=True,
-        )
+        _sync_impl(tmp_path, auto_rerun_cluster_mapping_with_env="prod")
 
     assert mapping_step[0]["update"] is True
-    assert mapping_step[0]["update_fresh_only"] is False
+    assert mapping_step[0]["recheck_stored_cluster_mappings"] is True
     assert "rerunning full cluster mapping" in caplog.text
 
 
@@ -261,14 +264,10 @@ def test_sync_keeps_the_rerun_full_for_one_differing_legacy_mapping(
 ):
     _check_finds(monkeypatch, {"BTC": 3, "BTC[fresh]": 50})
 
-    _sync_impl(
-        tmp_path,
-        auto_rerun_cluster_mapping_with_env="prod",
-        cluster_rerun_fresh_only=True,
-    )
+    _sync_impl(tmp_path, auto_rerun_cluster_mapping_with_env="prod")
 
     assert mapping_step[0]["update"] is True
-    assert mapping_step[0]["update_fresh_only"] is False
+    assert mapping_step[0]["recheck_stored_cluster_mappings"] is True
 
 
 def test_sync_narrows_the_rerun_at_a_threshold_of_zero_when_no_legacy_mapping_differs(
@@ -279,12 +278,11 @@ def test_sync_narrows_the_rerun_at_a_threshold_of_zero_when_no_legacy_mapping_di
     _sync_impl(
         tmp_path,
         auto_rerun_cluster_mapping_with_env="prod",
-        cluster_rerun_fresh_only=True,
         cluster_staleness_threshold=0.0,
     )
 
     assert mapping_step[0]["update"] is True
-    assert mapping_step[0]["update_fresh_only"] is True
+    assert mapping_step[0]["recheck_stored_cluster_mappings"] is False
 
 
 def test_sync_does_not_announce_a_narrowed_rerun_as_a_full_one(
@@ -293,11 +291,7 @@ def test_sync_does_not_announce_a_narrowed_rerun_as_a_full_one(
     _stale(monkeypatch, 0.5)
 
     with caplog.at_level(logging.INFO, logger="graphsenselib.tagpack.cli"):
-        _sync_impl(
-            tmp_path,
-            auto_rerun_cluster_mapping_with_env="prod",
-            cluster_rerun_fresh_only=True,
-        )
+        _sync_impl(tmp_path, auto_rerun_cluster_mapping_with_env="prod")
 
     assert "rerunning the cluster mapping of the fresh clustering only" in caplog.text
     assert "full cluster mapping" not in caplog.text
@@ -317,20 +311,22 @@ def _sync(*options):
     )
 
 
-def test_sync_takes_the_fresh_only_flag_with_a_rerun(syncs):
+def test_sync_takes_the_recheck_flag_with_a_rerun(syncs):
     result = _sync(
-        "--rerun-cluster-mapping-with-env", "prod", "--cluster-rerun-fresh-only"
+        "--rerun-cluster-mapping-with-env",
+        "prod",
+        "--recheck-stored-cluster-mappings",
     )
 
     assert result.exit_code == 0, result.output
-    assert syncs[0]["cluster_rerun_fresh_only"] is True
+    assert syncs[0]["recheck_stored_cluster_mappings"] is True
 
 
-def test_sync_reruns_everything_without_the_flag(syncs):
+def test_sync_does_not_recheck_the_stored_mappings_without_the_flag(syncs):
     result = _sync("--rerun-cluster-mapping-with-env", "prod")
 
     assert result.exit_code == 0, result.output
-    assert syncs[0]["cluster_rerun_fresh_only"] is False
+    assert syncs[0]["recheck_stored_cluster_mappings"] is False
 
 
 @pytest.mark.parametrize("size", ["0", "-5"])
@@ -338,7 +334,6 @@ def test_sync_sample_size_below_one_is_a_usage_error(syncs, size):
     result = _sync(
         "--rerun-cluster-mapping-with-env",
         "prod",
-        "--cluster-rerun-fresh-only",
         "--cluster-staleness-sample-size",
         size,
     )
@@ -349,8 +344,8 @@ def test_sync_sample_size_below_one_is_a_usage_error(syncs, size):
 
 
 @pytest.mark.parametrize("options", [[], ["--run-cluster-mapping-with-env", "prod"]])
-def test_sync_fresh_only_without_a_rerun_is_a_usage_error(syncs, options):
-    result = _sync("--cluster-rerun-fresh-only", *options)
+def test_sync_recheck_without_a_rerun_is_a_usage_error(syncs, options):
+    result = _sync("--recheck-stored-cluster-mappings", *options)
 
     assert result.exit_code == 2
     assert "needs --rerun-cluster-mapping-with-env or" in result.output

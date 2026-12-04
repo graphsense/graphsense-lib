@@ -296,7 +296,14 @@ def config(ctx, verbose):
 )
 @click.option(
     "--rerun-cluster-mapping-with-env",
-    help="Environment in graphsense-lib config to use for the mapping process. Reinserts all mappings.",
+    help=(
+        "Environment in graphsense-lib config to use for the mapping process. "
+        "Looks every address up again in the fresh clustering. In the legacy "
+        "clustering and on account-model networks a stored mapping with a "
+        "cluster size does not change while its keyspace lives, so only "
+        "addresses without one are looked up there, unless "
+        "--recheck-stored-cluster-mappings is given."
+    ),
 )
 @click.option(
     "--auto-rerun-cluster-mapping-with-env",
@@ -309,20 +316,15 @@ def config(ctx, verbose):
     ),
 )
 @click.option(
-    "--cluster-rerun-fresh-only",
+    "--recheck-stored-cluster-mappings",
     is_flag=True,
     help=(
-        "Narrows a rerun (--rerun- or --auto-rerun-cluster-mapping-with-env): "
-        "every address is looked up again only in the fresh clustering, where "
-        "clusters merge. The legacy clustering and account-model networks (an "
-        "address is its own cluster) do not change while their keyspace "
-        "lives, so there only addresses without a mapping that has a cluster "
-        "size are looked up. A random sample of the stored mappings of each "
-        "network (--cluster-staleness-sample-size) is compared with the graph "
-        "datastore first; a network whose sample differs is mapped again in "
-        "full. A rerun that --auto-rerun-cluster-mapping-with-env starts is "
-        "not narrowed when its check found a legacy mapping that differs. "
-        "After a rebuild of a keyspace, run once without this flag."
+        "With a rerun (--rerun- or --auto-rerun-cluster-mapping-with-env): "
+        "also look up again the stored legacy and account-model mappings "
+        "that have a cluster size. Without it these are only compared in a "
+        "random sample per network (--cluster-staleness-sample-size), and a "
+        "network whose sample differs is mapped again in full. Use it once "
+        "after a rebuild of a keyspace."
     ),
 )
 @click.option(
@@ -334,8 +336,8 @@ def config(ctx, verbose):
         "Sample size *per network* for --auto-rerun-cluster-mapping-with-env. "
         "Each eligible (non-eth-like) network is sampled independently; a "
         "global limit would be dominated by BTC's heavy-hitter clusters. "
-        "Also the sample size per network of --cluster-rerun-fresh-only, "
-        "which samples the account-model networks too."
+        "Also the sample size per network of the comparison of the stored "
+        "mappings in a rerun, which samples the account-model networks too."
     ),
 )
 @click.option(
@@ -405,7 +407,7 @@ def sync(
     run_cluster_mapping_with_env,
     rerun_cluster_mapping_with_env,
     auto_rerun_cluster_mapping_with_env,
-    cluster_rerun_fresh_only,
+    recheck_stored_cluster_mappings,
     cluster_staleness_sample_size,
     cluster_staleness_threshold,
     n_workers,
@@ -417,11 +419,12 @@ def sync(
     clone_filter,
 ):
     """syncs the tagstore with a list of git repos."""
-    if cluster_rerun_fresh_only and not (
+    if recheck_stored_cluster_mappings and not (
         rerun_cluster_mapping_with_env or auto_rerun_cluster_mapping_with_env
     ):
         raise click.UsageError(
-            "--cluster-rerun-fresh-only needs --rerun-cluster-mapping-with-env or "
+            "--recheck-stored-cluster-mappings needs "
+            "--rerun-cluster-mapping-with-env or "
             "--auto-rerun-cluster-mapping-with-env"
         )
     url = override_postgres_url(url)
@@ -451,7 +454,7 @@ def sync(
                 run_cluster_mapping_with_env=run_cluster_mapping_with_env,
                 rerun_cluster_mapping_with_env=rerun_cluster_mapping_with_env,
                 auto_rerun_cluster_mapping_with_env=auto_rerun_cluster_mapping_with_env,
-                cluster_rerun_fresh_only=cluster_rerun_fresh_only,
+                recheck_stored_cluster_mappings=recheck_stored_cluster_mappings,
                 cluster_staleness_sample_size=cluster_staleness_sample_size,
                 cluster_staleness_threshold=cluster_staleness_threshold,
                 n_workers=n_workers,
@@ -574,7 +577,7 @@ def _sync_impl(
     dont_update_quality_metrics,
     repo_cache_dir,
     clone_filter=None,
-    cluster_rerun_fresh_only=False,
+    recheck_stored_cluster_mappings=False,
 ):
     if os.path.isfile(repos):
         sync_t0 = time.perf_counter()
@@ -658,7 +661,7 @@ def _sync_impl(
 
         effective_rerun_env = rerun_cluster_mapping_with_env
         effective_run_env = run_cluster_mapping_with_env
-        rerun_fresh_only = cluster_rerun_fresh_only
+        rerun_fresh_only = not recheck_stored_cluster_mappings
 
         if auto_rerun_cluster_mapping_with_env and not rerun_cluster_mapping_with_env:
             if run_cluster_mapping_with_env:
@@ -699,7 +702,7 @@ def _sync_impl(
                 # A differing legacy mapping is what a narrowed rerun only
                 # samples for: the check found one, so everything is rerun.
                 rerun_fresh_only = (
-                    cluster_rerun_fresh_only
+                    not recheck_stored_cluster_mappings
                     and not _legacy_mappings_are_stale(per_network)
                 )
                 logger.info(
@@ -733,8 +736,8 @@ def _sync_impl(
                     url=url,
                     use_gs_lib_config_env=(effective_run_env or effective_rerun_env),
                     update=effective_rerun_env is not None,
-                    update_fresh_only=(
-                        rerun_fresh_only and effective_rerun_env is not None
+                    recheck_stored_cluster_mappings=(
+                        effective_rerun_env is not None and not rerun_fresh_only
                     ),
                     staleness_sample_size=cluster_staleness_sample_size,
                 )
@@ -2518,22 +2521,26 @@ def init(schema, url):
     help="PostgreSQL schema for GraphSense cluster mapping table",
 )
 @click.option("-u", "--url", help="postgresql://user:password@db_host:port/database")
-@click.option("--update", is_flag=True, help="update all cluster mappings")
 @click.option(
-    "--update-fresh-only",
+    "--update",
     is_flag=True,
     help=(
-        "Narrows an update (--update or --auto-rerun-if-stale): every address "
-        "is looked up again only in the fresh clustering, where clusters "
-        "merge. The legacy clustering and account-model networks (an address "
-        "is its own cluster) do not change while their keyspace lives, so "
-        "there only addresses without a mapping that has a cluster size are "
-        "looked up. A random sample of the stored mappings of each network "
-        "(--staleness-sample-size) is compared with the graph datastore "
-        "first; a network whose sample differs is mapped again in full. An "
-        "update that --auto-rerun-if-stale starts is not narrowed when its "
-        "check found a legacy mapping that differs. After a rebuild of a "
-        "keyspace, run once without this flag."
+        "Look every address up again in the fresh clustering. In the legacy "
+        "clustering and on account-model networks only addresses without a "
+        "stored mapping with a cluster size are looked up, unless "
+        "--recheck-stored-cluster-mappings is given."
+    ),
+)
+@click.option(
+    "--recheck-stored-cluster-mappings",
+    is_flag=True,
+    help=(
+        "With an update (--update or --auto-rerun-if-stale): also look up "
+        "again the stored legacy and account-model mappings that have a "
+        "cluster size. Without it these are only compared in a random sample "
+        "per network (--staleness-sample-size), and a network whose sample "
+        "differs is mapped again in full. Use it once after a rebuild of a "
+        "keyspace."
     ),
 )
 @click.option(
@@ -2553,8 +2560,8 @@ def init(schema, url):
     help=(
         "Sample size *per network* for --auto-rerun-if-stale. Each eligible "
         "(non-eth-like) network is sampled independently. Also the sample "
-        "size per network of --update-fresh-only, which samples the "
-        "account-model networks too."
+        "size per network of the comparison of the stored mappings in an "
+        "update, which samples the account-model networks too."
     ),
 )
 @click.option(
@@ -2577,16 +2584,17 @@ def insert_cluster_mappings(
     schema,
     url,
     update,
-    update_fresh_only,
+    recheck_stored_cluster_mappings,
     auto_rerun_if_stale,
     staleness_sample_size,
     staleness_threshold,
 ):
     """insert cluster mappings"""
-    if update_fresh_only and not (update or auto_rerun_if_stale):
+    if recheck_stored_cluster_mappings and not (update or auto_rerun_if_stale):
         raise click.UsageError(
-            "--update-fresh-only needs --update or --auto-rerun-if-stale"
+            "--recheck-stored-cluster-mappings needs --update or --auto-rerun-if-stale"
         )
+    update_fresh_only = not recheck_stored_cluster_mappings
     url = override_postgres_url(url)
 
     if auto_rerun_if_stale and not update:
