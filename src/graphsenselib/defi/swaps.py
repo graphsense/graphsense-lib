@@ -351,16 +351,16 @@ def get_trade_amounts(
     address = address.lower()
     given, got = get_net_amounts(address, tx_flows.of(address))
     if len(given) > 1:
-        side_payments = {
-            cls
-            for cls in given
-            if all(
-                flow.to_address.lower() not in tx_flows.payers | venues
-                for flow in tx_flows.of(address)
-                if flow.from_address.lower() == address
-                and asset_class(flow.asset) == cls
+        paid_to_counterparties = {
+            asset_class(flow.asset)
+            for flow in tx_flows.of(address)
+            if flow.from_address.lower() == address
+            and (
+                flow.to_address.lower() in tx_flows.payers
+                or flow.to_address.lower() in venues
             )
         }
+        side_payments = {cls for cls in given if cls not in paid_to_counterparties}
         if len(given) - len(side_payments) == 1:
             given = {c: a for c, a in given.items() if c not in side_payments}
     return given, got
