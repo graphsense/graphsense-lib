@@ -882,3 +882,23 @@ def test_removing_liquidity_is_no_swap():
     ]
 
     assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_a_pool_is_never_the_guessed_swapper():
+    """A filler's contract swaps an owner's token at a pool that pays out
+    first. Neither the sender nor the called contract swapped, so the swapper
+    is guessed from the transfers: the pool's is skipped, being the venue of
+    the swap, and the owner's is taken."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, BOT, 990),
+        transfer(11, TOKEN_A, OWNER, BOT, 1000),
+        transfer(12, TOKEN_A, BOT, POOL, 1000),
+        uniswap_v2_swap(13, POOL, BOT, BOT),
+        transfer(14, TOKEN_B, BOT, OWNER, 990),
+    ]
+
+    [swap] = detect(logs, [call(0, FILLER_EOA, BOT)])
+
+    assert swap.fromAddress == OWNER
+    assert (swap.fromAsset, swap.fromAmount) == (TOKEN_A, 1000)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)

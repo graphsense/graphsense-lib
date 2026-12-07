@@ -344,13 +344,15 @@ def get_swap_from_eulerian_path(
     logs_raw: List[Dict[str, Any]],
     version: str,
     swapper: Optional[str] = None,
+    venues: frozenset = frozenset(),
 ) -> Optional[ExternalSwap]:
     """Extract swap information from eulerian path analysis.
 
     swapper: the address that swaps, when the tx names it (get_named_swapper);
     otherwise it is the sender of the tx or, if that moved nothing, the
     contract it called if that swapped (see swapped), else the sender of the
-    first transfer."""
+    first transfer that is not from a venue (venues: the addresses that
+    emit the swap events) or a token contract."""
     trace0 = traces[0]
     assert (
         trace0.trace_address == ""
@@ -373,10 +375,18 @@ def get_swap_from_eulerian_path(
         else:
             # A contract that only passes assets on (it keeps no more than
             # one of them, e.g. a filler's profit) swaps for someone else.
-            if not transfer_asset_flows:
-                return None  # only ether moved, no token transfer to guess from
-            # todo this might not be true if the first transfer is ETH
-            sender = transfer_asset_flows[0].from_address
+            # A pool pays out first, a token contract can sell its fees in
+            # the tx: neither is the swapper.
+            not_swappers = venues | {flow.asset for flow in all_asset_flows}
+            guesses = [
+                flow.from_address
+                for flow in transfer_asset_flows
+                if flow.from_address.lower() not in not_swappers
+                and flow.from_address.lower() != ZERO_ADDRESS
+            ]
+            if not guesses:
+                return None  # no transfer to guess the swapper from
+            sender = guesses[0]
             # A guess: often a pool that pays out first. One with several
             # transfers is a contract in the middle, not the swapper.
             outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
@@ -630,6 +640,9 @@ def handle_general_swap(
         logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
         return None
     all_from_tos = [(flow.from_address, flow.to_address) for flow in all_asset_flows]
+    venues = frozenset(
+        dlog["address"].lower() for dlog in dlogs if "swap" in dlog["log_def"]["tags"]
+    )
 
     # Build graph
     G = nx.DiGraph()
@@ -657,6 +670,7 @@ def handle_general_swap(
             logs_raw,
             version="swap",
             swapper=swapper,
+            venues=venues,
         )
 
     # Handle non-eulerian paths by filtering
@@ -672,6 +686,7 @@ def handle_general_swap(
             logs_raw,
             version="swap-prune-dangling-out",
             swapper=swapper,
+            venues=venues,
         )
 
     return get_swap_from_eulerian_path(
@@ -681,6 +696,7 @@ def handle_general_swap(
         logs_raw,
         version="swap-non-eulerian",
         swapper=swapper,
+        venues=venues,
     )
 
 
