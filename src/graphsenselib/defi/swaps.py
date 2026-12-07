@@ -401,14 +401,15 @@ def get_split_swap(
 
     The payer is the first of payers that only paid, one asset (see
     get_trade_amounts), no side payment and no dust of ether (DUST_WEI).
-    The receiver only
-    got, an asset the payer did not pay that a venue paid out in the tx (not
-    one a token contract made up, e.g. by a hook), and not straight from the
-    payer an asset the payer paid net (that is a side payment, e.g. a tip;
-    the payer can pass the bought asset on). Of several receivers of that
-    asset, it is the one that got the most (the first in the flows of those
-    that got as much); receivers of different assets make no swap, their
-    amounts do not compare. Neither is one of not_swappers."""
+
+    The receiver only got, an asset the payer did not pay that a venue paid
+    out in the tx (not one a token contract made up, e.g. by a hook). It got
+    it not from a token contract (other than WETH, which unwraps), and not
+    straight from the payer if the payer paid that asset net (that is a side
+    payment, e.g. a tip; the payer can pass the bought asset on). Of several
+    receivers of that asset, it is the one that got the most (the first in
+    the flows of those that got as much); receivers of different assets make
+    no swap, their amounts do not compare. Neither is one of not_swappers."""
     payer = None
     for address in payers:
         if address is None or address.lower() in not_swappers:
@@ -437,6 +438,14 @@ def get_split_swap(
         for flow in tx_flows.flows
         if flow.from_address.lower() in venues
     }
+    # a token contract that pays out (e.g. the ether a tax token sells its
+    # tax for, to its marketing wallet) pays no swap; WETH pays unwrapped ether
+    tokens = {flow.asset.lower() for flow in tx_flows.flows} - venues - {WRAPPED_ETHER}
+    got_from_tokens = {
+        (flow.to_address.lower(), asset_class(flow.asset))
+        for flow in tx_flows.flows
+        if flow.from_address.lower() in tokens
+    }
     receipts = []
     for address in dict.fromkeys(flow.to_address.lower() for flow in tx_flows.flows):
         if address == payer or address in not_swappers:
@@ -450,6 +459,7 @@ def get_split_swap(
             if cls != paid[0]
             and (address, cls) not in paid_by_payer
             and cls in paid_out_by_venues
+            and (address, cls) not in got_from_tokens
         ]
     if len({cls for _, _, (cls, _) in receipts}) != 1:
         return None  # nothing bought, or amounts of assets that do not compare

@@ -1348,6 +1348,54 @@ def test_a_token_a_token_contract_hands_out_is_not_what_the_payer_bought():
     assert (swap.toAddress, swap.toAsset) == (OWNER, TOKEN_B)
 
 
+def test_the_ether_a_tax_token_sends_out_is_not_what_the_payer_bought():
+    """The user sells a tax token for WETH sent to a second address. In the
+    tx the token contract sells its tax at the pool too and sends the ether
+    to its marketing wallet (as in tx
+    0x035260c933928121c56a3c8788d1df144383981c60d5f94b65f93aca839d01f1). A
+    venue paid out ether, but the wallet got it from the token contract, so
+    it is not the receiver of the swap, though it got more."""
+    marketing = "0x" + "3a" * 20
+    logs = [
+        transfer(10, TOKEN_A, TOKEN_A, POOL, 5000),
+        transfer(11, WETH, POOL, ROUTER, 10**18),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+        weth_withdrawal(13, ROUTER, 10**18),
+        transfer(14, TOKEN_A, USER, TOKEN_A, 100),
+        transfer(15, TOKEN_A, USER, POOL, 900),
+        transfer(16, WETH, POOL, OWNER, 10**15),
+        uniswap_v2_swap(17, POOL, ROUTER, OWNER),
+    ]
+    traces = [
+        call(0, USER, ROUTER),
+        call(1, WETH, ROUTER, 10**18, "0"),
+        call(2, ROUTER, TOKEN_A, 10**18, "1"),
+        call(3, TOKEN_A, marketing, 10**18, "2"),
+    ]
+
+    [swap] = detect(logs, traces)
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (USER, TOKEN_A, 1000)
+    assert (swap.toAddress, swap.toAsset, swap.toAmount) == (OWNER, WETH, 10**15)
+
+
+def test_ether_unwrapped_from_weth_is_what_the_payer_bought():
+    """The bought WETH goes to a second address, which unwraps it: the WETH
+    contract pays it the ether, but that is no token contract handing out
+    its token."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, WETH, POOL, OWNER, 500),
+        uniswap_v2_swap(12, POOL, ROUTER, OWNER),
+        transfer(13, WETH, OWNER, WETH, 500),
+    ]
+    traces = [call(0, USER, ROUTER), call(1, WETH, OWNER, 500, "0")]
+
+    [swap] = detect(logs, traces)
+
+    assert (swap.fromAddress, swap.toAddress, swap.toAsset) == (USER, OWNER, WETH)
+
+
 def test_receivers_of_different_assets_make_no_swap():
     """Two addresses get two different assets for the user's payment: which
     one got the swap does not follow from amounts of different assets."""
