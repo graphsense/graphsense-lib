@@ -1,13 +1,16 @@
-"""Swap events that log_signatures does not decode: only their topic0 and
-signature are known. A tx that emits one is detected as a swap from its
-asset flows (defi.swaps.get_swap_from_decoded_logs), and the address
-that emits it is a venue of the swap, never the swapper.
+"""What marks the venues of swaps (pools, vaults, settlement contracts) that
+log_signatures does not know: only topic0 and signature of these events
+are known.
+
+UNLISTED_SWAP_EVENTS: swap events. A tx that emits one is detected as a
+swap from its asset flows (defi.swaps.get_swap_from_decoded_logs), and the
+address that emits it is a venue of the swap, never the swapper.
 
 Found by event name in a signature database (openchain.xyz) over a uniform
 sample of 102,934 Ethereum txs, and kept where marking such txs as swap txs
-found more swaps than wrong ones. Left out: bridge and cross-chain events
-(the bought asset leaves the chain), liquidity and staking events, the fee
-swaps of token contracts, and info or error events.
+found more swaps than wrong ones. Bridge and cross-chain events (the bought
+asset leaves the chain), liquidity and staking events, the fee swaps of
+token contracts and info or error events mark venues only (VENUE_EVENTS).
 """
 
 UNLISTED_SWAP_EVENTS = {
@@ -19,6 +22,7 @@ UNLISTED_SWAP_EVENTS = {
     "0x0c3ca67555399daacbfbeef89219bf4eca6380fdc58f2ed80cdc0841616c5818": "ExternalSwap(address,address,address,address,int256,int256,bytes16)",
     "0x0d0b9391970d9a25552f37d436d2aae2925e2bfe1b2a923754bada030c498cb3": "LogFill(address,address,address,address,address,uint256,uint256,uint256,uint256,bytes32,bytes32)",
     "0x0f6672f78a59ba8e5e5b5d38df3ebc67f3c792e2c9259b8d97d7f00dd78ba1b3": "TransformedERC20(address,address,address,uint256,uint256)",
+    "0x103ed084e94a44c8f5f6ba8e3011507c41063177e29949083c439777d8d63f60": "PoolSwap(address,address,(uint256,bool,bool,int32),uint256,uint256)",
     "0x121cb44ee54098b1a04743c487e7460d8dd429b27f88b1f4d4767396e1a59f79": "Swap(address,address,int256,int256,uint160,uint128,int24,uint24,uint24)",
     "0x143f1f8e861fbdeddd5b46e844b7d3ac7b86a122f36e8c463859ee6811b1f29c": "TokenExchange(address,uint256,uint256,uint256,uint256,uint256,uint256)",
     "0x1849bd6a030a1bca28b83437fd3de96f3d27a5d172fa7e9c78e7b61468928a39": "ExecuteTrade(address,address,address,uint256,uint256)",
@@ -199,3 +203,67 @@ UNLISTED_SWAP_EVENTS = {
     "0xfc431937278b84c6fa5b23bcc58f673c647fea974d3656e766b22d8c1412e544": "Swap(uint8,address,address,uint256,uint256,uint256,uint256,bytes)",
     "0xfec331350fce78ba658e082a71da20ac9f8d798a99b3c79681c8440cbfe77e07": "OrderFilled(bytes32,uint256)",
 }
+
+# Events whose emitter holds and pays out the assets of others (a pool, a
+# vault, a bridge, a liquidity layer) but which do not by themselves make a
+# tx a swap tx: the emitter is a venue, never the swapper. They include the
+# swap-named events that marked more wrong swap txs than swaps on the sample,
+# the Sync event of Uniswap v2 pairs and the LogOperate event of the Fluid
+# liquidity layer.
+VENUE_EVENTS = {
+    "0x0e9201911743fd4d03e146f00ad23945dc8f3ffc200906eff25179a52b726f17": "RangoSwap(address,address,address,uint256,uint256,uint16,uint256,address,string)",
+    "0x12cb4648cf3058b17ceeb33e579f8b0bc269fe0843f3900b8e24b6c54871703c": "Purchase(address,uint256,uint256)",
+    "0x1a8338f0f9fe7527cf74bf2d594e5d3b40d8d7bbd4f62e2d79a2c7dd31286acd": "Swapped(address,address,address,address,uint256,uint256,uint256,uint256,uint256)",
+    "0x1c411e9a96e071241c2f21f7726b17ae89e3cab4c78be50e062b03a9fffbbad1": "Sync(uint112,uint112)",
+    "0x1f9be7c5e33442dfb4600d3b5a317edaaefaed9fcc3c775bfb2e7f326fec2249": "SwapInitiated(address,uint256,address,address,uint256,bytes32)",
+    "0x32cde87eb454f3a0b875ab23547023107cfad454363ec88ba5695e2c24aa52a7": "SwapTokensForETH(uint256,address[])",
+    "0x32f245cf5de196080c9e054c0e8a592ae3ef3d543a84301d007cc846a43779f6": "LogTrade(address,uint256,address,uint256)",
+    "0x3e7cda9de8b998f6d9099bb59db26f095c5bbfd4e40eba3339259a8e0930a09f": "AddLpAndStakeV2SwapError(address,address,uint256)",
+    "0x45f377f845e1cc76ae2c08f990e15d58bcb732db46f92a4852b956580c3a162f": "Swap(address,string,address,string,uint256,uint256)",
+    "0x49926bbebe8474393f434dfa4f78694c0923efa07d19f2284518bfabd06eb737": "Swap(address,uint256,uint256,uint256,uint256)",
+    "0x4d93b232a24e82b284ced7461bf4deacffe66759d5c24513e6f29e571ad78d15": "LogOperate(address,address,int256,int256,address,address,uint256,uint256)",
+    "0x4e1d56f7310a8c32b2267f756b19ba65019b4890068ce114a25009abe54de5ba": "SwapParams(uint256[],(int256,int256),uint256)",
+    "0x4eb5d441f9e6755d5c8841ba146efcc9927c88c3a96f5b7f4a2fc08a4c75fcd7": "SwapRequestSentV3(bytes32,uint64,uint256,address)",
+    "0x54bc5c027d15d7aa8ae083f994ab4411d2f223291672ecd3a344f3d92dcaf8b2": "Swapped(bytes32,address,address,address,address,uint256,uint256)",
+    "0x5f35e6c87802b75b33eba5733b4ded8a8b8d406d93e2227ed7d74f134b390d67": "SwapRequestCreated(bytes32,address,bytes)",
+    "0x66f5cd880edf48cdde6c966e5da0784fcc4c5e85572b8b3b62c4357798d447d7": "Sold(uint256,address,uint256)",
+    "0x6771236b150af063b0a9c8523b694e47d0a3a8511cfe7fbbdbf65484bc0d8254": "SwapDone(uint256,address,address,uint256,uint256,address)",
+    "0x6869791f0a34781b29882982cc39e882768cf2c96995c2a110c577c53bc932d5": "Fill(address,address,bytes,bytes,bytes,bytes,bytes32,address,address,uint256,uint256,uint256,uint256,uint256)",
+    "0x6effdda786735d5033bfad5f53e5131abcced9e52be6c507b62d639685fbed6d": "Trade(address,uint256,address,uint256,address,address)",
+    "0x71cea972ff7e532f1478ece362ee7d7e5be0654905843c97ecca781a3a0c9d4a": "OrderFilledRFQ(bytes32,address,address,address,address,uint256,uint256)",
+    "0x79c15604b92ef54d3f61f0c40caab8857927ca3d5092367163b4562c1699eb5f": "TokenDepositAndSwap(address,uint256,address,uint256,uint8,uint8,uint256,uint256)",
+    "0x84368bfe147605fe15d2ca558fb0ab52664fb9e27d640457122c6796608e6fdf": "BuybackDelegate_Swap(uint256,uint256,address,uint256,address)",
+    "0x957ad1fc6d4d41da6d1a8d37303289ef3c4b78e0285ff5df1e12070ef0e62999": "SwapAndSendMarketing(uint256,uint256)",
+    "0x97116cf6cd4f6412bb47914d6db18da9e16ab2142f543b86e207c24fbd16b23a": "LogAnySwapOut(address,address,address,uint256,uint256,uint256)",
+    "0x9e5e9babc64d5ee90d6e92d73bf440b65cbf4a022cd1a322a0ee893c01adc2b8": "SwapAKCForEth(uint256)",
+    "0xa3a2846538c60e47775faa60c6ae79b67dee6d97bb70e386ebbaf4c3a38e8b81": "SwapYtAndToken(address,address,address,address,int256,int256,uint256)",
+    "0xa9c03b58d729c750f50b2c6854d5db412e7faa78156e5ddf9225285e19011ff7": "SwapAndMint(address,uint256,uint128,uint256,uint256)",
+    "0xaac9ce45fe3adf5143598c4f18a369591a20a3384aedaf1b525d29127e1fcd55": "LogAnySwapIn(bytes32,address,address,uint256,uint256,uint256)",
+    "0xb9dae57db52a734b183c77227c96068231beb6a93a060ca7a9d3164f716714ea": "LogSwapAndBridgeTo(uint256,address,address,address,uint256,address,uint256,uint256,bytes32[])",
+    "0xba828651bf4de06e53231285961e555fd7dfe17a3e39d64b09fbaa8ebc0166c6": "SwapAndBridge(address,address,address,bytes32,bytes32,address,address,uint256,uint256,uint256,bytes)",
+    "0xbeae048c6d270d9469f86cf6e8fedda3c60ad770f16c24c9fc131c8e9a09101d": "Buy(address,uint256,uint256,uint256)",
+    "0xc082f11600156d64071ed597a7b831f56741ad4e14954598e674e1ec2b61da0c": "WithdrawAndCollectAndSwap(address,uint256,address,uint256)",
+    "0xca163307202bed80244a97eb4e57f38efb7ebef777cca6d7bf60669274c3ec33": "Swap(bytes32,address,address,uint256,uint256,address)",
+    "0xca1985de4499b70bca89ad1f3711d7081a4bfefe76dfbdf83beecf1336fb85d8": "Swapped(bytes32,address,address,uint256,uint256,string,string,uint8)",
+    "0xca859a0385f905c81661afe8296a437676d201bf45432e4684a450bbfcd428d4": "SwapAndTip(address,address,address,uint256,uint256,uint256,uint256,uint256,uint256)",
+    "0xcc93b0018cb6ae09600353141c5e6471ae473f39200cfe34a3f588895176c28c": "Buy(uint256,address,uint256,uint256)",
+    "0xd2728f908c7e0feb83c6278798370fcb86b62f236c9dbf1a3f541096c2159040": "Bought(uint256,address,uint256)",
+    "0xd69eabfc802f58b2a23d16767d1fcab6551f30a60ab43a24f147d3823d7d0368": "Take(address,uint256)",
+    "0xdcc6682c66bde605a9e21caeb0cb8f1f6fbd5bbfb2250c3b8d1f43bb9b06df3f": "Match(address,address,address,address,address,uint256,uint256,uint256,uint256,uint256,uint256,uint256)",
+    "0xdfe4debbd7bc491e9db43820916e30a4ef9490863fc22b1e79e2f76013901035": "TradeExecuted(uint256,uint256,uint256,bytes32,uint8,address,uint256,uint256,uint256,bytes32)",
+    "0xe82916be8cebf4000a0d08979cca286e4bfe07a019f19c0c930305aceacdcaf6": "Settle(bytes32)",
+    "0xe96b62a2783f0eb40eb1daf87ed80a62c56c56e33c3669bf7f1ce575bd5d81ac": "SwapAndIncreaseLiquidity(address,uint256,uint128,uint256,uint256)",
+    "0xe9f689eb4d290dd3a40869ea626055ee4a55d40f20286208d04ef55f39254cff": "SwapBackSuccess(uint256,uint256,bool)",
+    "0xef89f27cad105cfe7c63f4a5c70e6b1392b571ff544a83de4bf71ceb46bacfee": "StargateSushiXSwapSrc(bytes32)",
+    "0xf2f8ad9c3327e6a139d6951b1623b081828be1b9c2c04e019861168bd06428a4": "SwapETHForUSDC(address,uint256,uint256)",
+    "0xf4b351c7293f3c20fc9912c61adbe9823a6de3162bde18c98eb6feeae232f861": "TokenPurchase(address,uint256)",
+    "0xf60309f865a6aa297da5fac6188136a02e5acfdf6e8f6d35257a9f4e9653170f": "SwapStarted(address,address,uint256,uint256)",
+    "0xfb2b592367452f1c437675bed47f5e1e6c25188c17d7ba01a12eb030bc41ccef": "SwapRemote(address,uint256,uint256,uint256)",
+}
+
+# Venues whose swap events carry no topic, so only the address marks them.
+VENUE_ADDRESSES = frozenset(
+    {
+        "0xe0e0e08a6a4b9dc7bd67bcb7aade5cf48157d444",  # Ekubo Core
+    }
+)

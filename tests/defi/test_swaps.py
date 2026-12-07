@@ -4,6 +4,7 @@ from eth_utils import keccak
 from graphsenselib.datatypes.abi import decode_logs_dict
 from graphsenselib.defi.models import Trace
 from graphsenselib.defi.swaps import (
+    get_other_venues,
     get_swap_edges,
     get_swap_from_decoded_logs,
     get_unlisted_swap_venues,
@@ -203,6 +204,7 @@ def detect(logs_raw, traces, transaction_input=None):
         traces,
         transaction_input=transaction_input,
         unlisted_swap_venues=get_unlisted_swap_venues(logs_raw),
+        other_venues=get_other_venues(logs_raw),
     )
 
 
@@ -1077,6 +1079,56 @@ def test_a_sender_that_only_pays_a_bot_is_not_the_swapper():
         TOKEN_A,
         TOKEN_B,
     )
+
+
+def sync(log_index, pool):
+    """The Sync event of Uniswap v2 pairs, which log_signatures does not
+    decode."""
+    return raw_log(
+        log_index,
+        pool,
+        "Sync(uint112,uint112)",
+        types=("uint112", "uint112"),
+        values=(5, 6),
+    )
+
+
+def test_a_pool_that_emits_only_a_venue_event_is_never_the_swapper():
+    """A filler's contract swaps an owner's token at a pool whose swap event
+    is unknown; the pool emits Sync, which marks a venue. A swap event of a
+    second pool makes the tx a swap tx. The owner is the swapper."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, BOT, 990),
+        transfer(11, TOKEN_A, OWNER, BOT, 1000),
+        transfer(12, TOKEN_A, BOT, POOL, 1000),
+        sync(13, POOL),
+        balancer_v2_swap(14, TOKEN_C, TOKEN_C),
+        transfer(15, TOKEN_B, BOT, OWNER, 990),
+    ]
+
+    [swap] = detect(logs, [call(0, FILLER_EOA, BOT)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (OWNER, TOKEN_A, TOKEN_B)
+    assert get_other_venues(logs) >= {POOL}
+
+
+EKUBO_CORE = "0xe0e0e08a6a4b9dc7bd67bcb7aade5cf48157d444"
+
+
+def test_ekubo_core_is_never_the_swapper():
+    """Ekubo Core logs its swaps without a topic, so only its address marks
+    it as a venue."""
+    logs = [
+        transfer(10, TOKEN_B, EKUBO_CORE, BOT, 990),
+        transfer(11, TOKEN_A, OWNER, BOT, 1000),
+        transfer(12, TOKEN_A, BOT, EKUBO_CORE, 1000),
+        balancer_v2_swap(13, TOKEN_C, TOKEN_C),
+        transfer(14, TOKEN_B, BOT, OWNER, 990),
+    ]
+
+    [swap] = detect(logs, [call(0, FILLER_EOA, BOT)])
+
+    assert swap.fromAddress == OWNER
 
 
 def test_a_called_venue_is_never_the_swapper():

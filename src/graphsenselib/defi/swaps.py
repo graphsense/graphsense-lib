@@ -24,7 +24,11 @@ from graphsenselib.defi.swapping.models import (
     is_cow_trade,
 )
 from graphsenselib.defi.models import Trace
-from graphsenselib.defi.swapping.swap_events import UNLISTED_SWAP_EVENTS
+from graphsenselib.defi.swapping.swap_events import (
+    UNLISTED_SWAP_EVENTS,
+    VENUE_ADDRESSES,
+    VENUE_EVENTS,
+)
 from graphsenselib.utils.function_call_parser import (
     function_signatures,
     parse_function_call,
@@ -591,10 +595,11 @@ def handle_general_swap(
     visualize: bool = False,
     swapper: Optional[str] = None,
     unlisted_swap_venues: frozenset = frozenset(),
+    other_venues: frozenset = frozenset(),
 ) -> Optional[ExternalSwap]:
     """Handle general swap detection from the asset flows of the tx.
 
-    swapper: see get_swap_from_flows. unlisted_swap_venues: see
+    swapper: see get_swap_from_flows. unlisted_swap_venues, other_venues: see
     get_swap_from_decoded_logs."""
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
@@ -620,8 +625,14 @@ def handle_general_swap(
     if len(all_asset_flows) < 2:
         logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
         return None
-    venues = unlisted_swap_venues | frozenset(
-        dlog["address"].lower() for dlog in dlogs if "swap" in dlog["log_def"]["tags"]
+    venues = (
+        unlisted_swap_venues
+        | other_venues
+        | frozenset(
+            dlog["address"].lower()
+            for dlog in dlogs
+            if "swap" in dlog["log_def"]["tags"]
+        )
     )
 
     if visualize:
@@ -775,15 +786,26 @@ def cow_order_swaps(
     return swaps
 
 
-def get_unlisted_swap_venues(logs_raw: List[Dict[str, Any]]) -> frozenset:
-    """The addresses that emit a swap event log_signatures does not decode
-    (UNLISTED_SWAP_EVENTS) among a tx's raw logs (rows of the log table)."""
+def emitters_of(logs_raw: List[Dict[str, Any]], events: Dict[str, str]) -> frozenset:
+    """The addresses that emit one of events (by topic0) among a tx's raw
+    logs (rows of the log table)."""
     return frozenset(
         ensure_0x_prefix(bytes(log["address"]).hex()).lower()
         for log in logs_raw
-        if log["topics"]
-        and ensure_0x_prefix(bytes(log["topics"][0]).hex()) in UNLISTED_SWAP_EVENTS
+        if log["topics"] and ensure_0x_prefix(bytes(log["topics"][0]).hex()) in events
     )
+
+
+def get_unlisted_swap_venues(logs_raw: List[Dict[str, Any]]) -> frozenset:
+    """The addresses that emit a swap event log_signatures does not decode
+    (UNLISTED_SWAP_EVENTS) among a tx's raw logs."""
+    return emitters_of(logs_raw, UNLISTED_SWAP_EVENTS)
+
+
+def get_other_venues(logs_raw: List[Dict[str, Any]]) -> frozenset:
+    """The venues among a tx's raw logs that emit no swap event: those that
+    emit one of VENUE_EVENTS, and VENUE_ADDRESSES."""
+    return emitters_of(logs_raw, VENUE_EVENTS) | VENUE_ADDRESSES
 
 
 def get_swap_from_decoded_logs(
@@ -794,6 +816,7 @@ def get_swap_from_decoded_logs(
     transaction_input: Optional[bytes] = None,
     cow_protocol: bool = True,
     unlisted_swap_venues: frozenset = frozenset(),
+    other_venues: frozenset = frozenset(),
 ) -> List[ExternalSwap]:
     """
     Main function to extract swap information from decoded logs.
@@ -803,6 +826,7 @@ def get_swap_from_decoded_logs(
     handle_cow_settlement); False ignores settlements.
     unlisted_swap_venues: the emitters of swap events that log_signatures
     does not decode (get_unlisted_swap_venues); a tx with one is a swap tx.
+    other_venues: venues that emit no swap event (get_other_venues).
     """
     # Sort dlogs and raw logs
     dlogs_sorted, logs_raw_sorted = zip(
@@ -833,6 +857,7 @@ def get_swap_from_decoded_logs(
             visualize,
             swapper,
             unlisted_swap_venues,
+            other_venues,
         )
         if swap is None and swapper is not None:
             # the address that the tx names did not swap in it: detect as for
@@ -844,6 +869,7 @@ def get_swap_from_decoded_logs(
                 visualize,
                 None,
                 unlisted_swap_venues,
+                other_venues,
             )
         swaps += [swap]
     elif strategy == SwapStrategy.COW_SETTLEMENT:

@@ -4,6 +4,7 @@ import pytest
 
 import graphsenselib.defi.conversions as conversions_mod
 from graphsenselib.defi.models import Trace
+from graphsenselib.defi.swapping.swap_events import VENUE_ADDRESSES
 from graphsenselib.defi.swapping.models import ExternalSwap
 
 from .test_delegated_bridges import (
@@ -92,6 +93,8 @@ class TestGetConversionsFromDbGather:
         assert received["swap_kwargs"]["cow_protocol"] is True
         # no swap event outside log_signatures among the raw logs
         assert received["swap_kwargs"]["unlisted_swap_venues"] == frozenset()
+        # nor a venue event: only the venues known by address
+        assert received["swap_kwargs"]["other_venues"] == VENUE_ADDRESSES
 
         assert result == conversions_mod.DetectedConversions()
 
