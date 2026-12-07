@@ -636,3 +636,45 @@ def test_swap_edges_skip_the_fields_an_event_does_not_have():
     dlogs = [dlog for dlog, _ in decode_logs_dict(logs)]
 
     assert get_swap_edges(dlogs) == [(ROUTER, POOL), (POOL, USER)]
+
+
+POOL_MANAGER = "0x" + "40" * 20
+
+
+def uniswap_v4_swap(log_index, sender):
+    return raw_log(
+        log_index,
+        POOL_MANAGER,
+        "Swap(bytes32,address,int128,int128,uint160,uint128,int24,uint24)",
+        topics=("0x" + "11" * 32, sender),
+        types=("int128", "int128", "uint160", "uint128", "int24", "uint24"),
+        values=(-1000, 990, 1, 1, 0, 500),
+    )
+
+
+def test_ether_for_a_token_at_a_uniswap_v4_pool_is_a_swap():
+    """At a Uniswap v4 pool the user pays ether by calls and gets the token
+    in one transfer. One token transfer is enough when ether moves too."""
+    logs = [transfer(10, TOKEN_B, POOL_MANAGER, USER, 990), uniswap_v4_swap(11, ROUTER)]
+    traces = [
+        call(0, USER, ROUTER, value=1000),
+        call(1, ROUTER, POOL_MANAGER, value=1000, trace_address="0"),
+    ]
+
+    [swap] = detect(logs, traces)
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (USER, "native", 1000)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
+
+
+def test_ether_moved_only_between_contracts_is_no_swap():
+    """The sender moves nothing and no token is transferred, so there is no
+    transfer to take the swapper from. That used to raise an IndexError."""
+    logs = [uniswap_v2_swap(10, POOL, ROUTER, ROUTER)]
+    traces = [
+        call(0, USER, ROUTER),
+        call(1, ROUTER, POOL, value=5, trace_address="0"),
+        call(2, POOL, ROUTER, value=3, trace_address="1"),
+    ]
+
+    assert detect(logs, traces) == []

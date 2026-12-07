@@ -307,6 +307,8 @@ def get_swap_from_eulerian_path(
 
     # CASE WHERE THE SENDER OF THE TX IS NOT THE SWAPPER
     if swapper is None and len(outgoing_amounts) == 0 and len(incoming_amounts) == 0:
+        if not transfer_asset_flows:
+            return None  # only ether moved, no token transfer to guess from
         # todo this might not be true if the first transfer is ETH
         sender = transfer_asset_flows[0].from_address
         outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
@@ -538,12 +540,6 @@ def handle_general_swap(
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
-    # Validate minimum requirements
-    transfers = [dlog for dlog in dlogs if dlog["name"] == "Transfer"]
-    if len(transfers) < 2:
-        logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
-        return None
-
     # Extract all asset flows
     (
         transfer_asset_flows,
@@ -559,6 +555,12 @@ def handle_general_swap(
         + withdrawal_asset_flows
         + deposit_asset_flows
     )
+
+    # A swap moves two assets. One of them can be ether, paid by calls and
+    # not by a token transfer, e.g. at a Uniswap v4 pool.
+    if len(all_asset_flows) < 2:
+        logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
+        return None
     all_from_tos = [(flow.from_address, flow.to_address) for flow in all_asset_flows]
 
     # Build graph
@@ -594,7 +596,7 @@ def handle_general_swap(
         G, all_asset_flows
     )
 
-    if nx.is_eulerian(G_filtered):
+    if G_filtered.number_of_nodes() and nx.is_eulerian(G_filtered):
         return get_swap_from_eulerian_path(
             all_asset_flows_filtered,
             transfer_asset_flows,
@@ -625,7 +627,7 @@ def handle_general_swap(
     G_filtered.add_edges_from(all_from_tos_filtered)
 
     # Check if filtered graph is eulerian
-    if nx.is_eulerian(G_filtered):
+    if G_filtered.number_of_nodes() and nx.is_eulerian(G_filtered):
         # a resolver that fills a 1inch order sends such a tx for its maker
         swapper = swapper or get_order_maker(dlogs)
         if swapper is None:
