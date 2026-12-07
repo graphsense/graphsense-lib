@@ -857,3 +857,28 @@ def test_the_nft_transfer_of_a_hybrid_token_is_no_amount():
     [swap] = detect(logs, [call(0, USER, ROUTER)])
 
     assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
+
+
+def test_adding_liquidity_is_no_swap():
+    """The user pays a token into a pool and gets the pool's liquidity token,
+    minted for it: a deposit, not a swap."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, POOL, ZERO, USER, 30),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_removing_liquidity_is_no_swap():
+    """The user returns the liquidity token, which the pool burns, and gets a
+    token out of the pool: a withdrawal, not a swap."""
+    logs = [
+        transfer(10, POOL, USER, POOL, 30),
+        transfer(11, POOL, POOL, ZERO, 30),
+        transfer(12, TOKEN_A, POOL, USER, 1000),
+        uniswap_v2_swap(13, POOL, ROUTER, ROUTER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []

@@ -262,6 +262,8 @@ def get_asset_flows_of_address(
     return outgoing_amounts, incoming_amounts
 
 
+ZERO_ADDRESS = "0x" + "00" * 20
+
 # WETH on Ethereum. Wrapping or unwrapping ether is no swap: a swapper's
 # ether and WETH are netted as one asset.
 WRAPPED_ETHER = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
@@ -402,8 +404,23 @@ def get_swap_from_eulerian_path(
             f"Expected exactly one incoming amount, got {len(got)}, {tx_hash}"
         )
         return None
-    [paid] = given.values()
-    [bought] = got.values()
+    [(paid_asset, paid)] = given.items()
+    [(bought_asset, bought)] = got.items()
+    minted = {
+        asset_class(flow.asset)
+        for flow in transfer_asset_flows
+        if flow.from_address.lower() == ZERO_ADDRESS
+    }
+    burned = {
+        asset_class(flow.asset)
+        for flow in transfer_asset_flows
+        if flow.to_address.lower() == ZERO_ADDRESS
+    }
+    if bought_asset in minted or paid_asset in burned:
+        # adding or removing liquidity, staking, a vault deposit: the token
+        # contract makes or destroys the asset, no counterparty trades it
+        logger.warning(f"Swapper's asset is minted or burned, no swap, {tx_hash}")
+        return None
 
     return ExternalSwap(
         fromAddress=sender,
