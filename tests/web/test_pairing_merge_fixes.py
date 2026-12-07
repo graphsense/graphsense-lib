@@ -126,10 +126,10 @@ async def test_ambiguous_bare_matches_keep_halves(half_count, pair_count):
 
 
 @pytest.mark.asyncio
-async def test_accepted_pair_drops_local_row_naming_its_leg():
+async def test_accepted_pair_drops_local_row_naming_its_leg_in_its_role():
     local = {
         **LOCAL_ROW,
-        "to_asset_transfer": "0X" + HALF_ROW["from_asset_transfer"].upper(),
+        "from_asset_transfer": "0X" + HALF_ROW["from_asset_transfer"].upper(),
     }
     assert await merge([HALF_ROW], [BRIDGE_ROW], [local]) == [BRIDGE_ROW]
 
