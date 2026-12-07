@@ -560,14 +560,14 @@ def uniswap_v2_swap(log_index, pool, sender, receiver):
 def test_sell_split_over_two_routes_is_one_swap_of_the_sums():
     """An aggregator splits a sell over two pools: the user sends the sell
     token in two transfers and gets the buy token in two transfers. That is
-    one swap of the two sums; its payments are the first transfer of each
-    side."""
+    one swap of the two sums; its payments are the biggest transfer of each
+    side, here the second."""
     logs = [
-        transfer(10, TOKEN_A, USER, POOL, 600),
-        transfer(11, TOKEN_B, POOL, USER, 590),
+        transfer(10, TOKEN_A, USER, POOL, 400),
+        transfer(11, TOKEN_B, POOL, USER, 395),
         uniswap_v2_swap(12, POOL, ROUTER, USER),
-        transfer(13, TOKEN_A, USER, POOL_2, 400),
-        transfer(14, TOKEN_B, POOL_2, USER, 395),
+        transfer(13, TOKEN_A, USER, POOL_2, 600),
+        transfer(14, TOKEN_B, POOL_2, USER, 590),
         uniswap_v2_swap(15, POOL_2, ROUTER, USER),
     ]
 
@@ -577,8 +577,8 @@ def test_sell_split_over_two_routes_is_one_swap_of_the_sums():
     assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
     assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
     assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 985)
-    assert swaps[0].fromPayment.endswith("_T10")
-    assert swaps[0].toPayment.endswith("_T11")
+    assert swaps[0].fromPayment.endswith("_T13")
+    assert swaps[0].toPayment.endswith("_T14")
 
 
 def test_called_contract_that_swaps_in_several_transfers_is_the_swapper():
