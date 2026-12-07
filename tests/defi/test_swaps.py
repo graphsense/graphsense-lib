@@ -3,7 +3,7 @@ from eth_utils import keccak
 
 from graphsenselib.datatypes.abi import decode_logs_dict
 from graphsenselib.defi.models import Trace
-from graphsenselib.defi.swaps import get_swap_from_decoded_logs
+from graphsenselib.defi.swaps import get_swap_edges, get_swap_from_decoded_logs
 from graphsenselib.utils.function_call_parser import (
     function_signatures,
     parse_function_call,
@@ -586,3 +586,53 @@ def test_two_assets_on_one_side_are_not_one_swap():
     ]
 
     assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+STARGATE_POOL = "0x" + "5a" * 20
+
+
+def stargate_swap(log_index, pool, sender):
+    """The Swap event of a Stargate pool: a bridge transfer, with neither a
+    sender nor a to field."""
+    return raw_log(
+        log_index,
+        pool,
+        "Swap(uint16,uint256,address,uint256,uint256,uint256,uint256,uint256)",
+        types=(
+            "uint16",
+            "uint256",
+            "address",
+            "uint256",
+            "uint256",
+            "uint256",
+            "uint256",
+            "uint256",
+        ),
+        values=(110, 1, sender, 1000, 0, 1, 0, 1),
+    )
+
+
+def test_a_swap_event_without_sender_does_not_crash_the_detection():
+    """A user swaps and bridges the bought token with Stargate in one tx.
+    The Stargate Swap event has no sender field; reading one raised a
+    KeyError, so the conversions endpoint answered HTTP 500."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, USER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        stargate_swap(13, STARGATE_POOL, ROUTER),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert [(s.fromAsset, s.toAsset) for s in swaps] == [(TOKEN_A, TOKEN_B)]
+
+
+def test_swap_edges_skip_the_fields_an_event_does_not_have():
+    logs = [
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        stargate_swap(13, STARGATE_POOL, ROUTER),
+    ]
+    dlogs = [dlog for dlog, _ in decode_logs_dict(logs)]
+
+    assert get_swap_edges(dlogs) == [(ROUTER, POOL), (POOL, USER)]

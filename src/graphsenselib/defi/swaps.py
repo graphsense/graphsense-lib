@@ -506,6 +506,25 @@ def visualize_graph(
     plt.close()
 
 
+def get_swap_edges(dlogs: List[Dict[str, Any]]) -> List[Tuple[str, str]]:
+    """(sender, pool) and (pool, receiver) of each Swap event, for the picture
+    of visualize_graph. Swap events of different protocols have different
+    fields: one without a sender or receiver adds no edge for it."""
+    edges = []
+    for dlog in dlogs:
+        if dlog["name"] != "Swap":
+            continue
+        params = dlog["parameters"]
+        pool = dlog["address"].lower()
+        sender = params.get("sender")
+        receiver = params.get("to", sender)
+        if sender is not None:
+            edges.append((sender.lower(), pool))
+        if receiver is not None:
+            edges.append((pool, receiver.lower()))
+    return edges
+
+
 def handle_general_swap(
     dlogs: List[Dict[str, Any]],
     logs_raw: List[Dict[str, Any]],
@@ -542,35 +561,6 @@ def handle_general_swap(
     )
     all_from_tos = [(flow.from_address, flow.to_address) for flow in all_asset_flows]
 
-    # Extract swap edges for visualization
-    swaps = [dlog for dlog in dlogs if dlog["name"] == "Swap"]
-    swap_froms = [
-        dlog["parameters"]["sender"] for dlog in swaps if "sender" in dlog["parameters"]
-    ]
-    swap_intermediates = [dlog["address"] for dlog in swaps]
-    swap_tos = [
-        dlog["parameters"]["to"]
-        if "to" in dlog["parameters"]
-        else dlog["parameters"]["sender"]
-        for dlog in swaps
-    ]
-
-    swap_from_tos = list(zip(swap_froms, swap_intermediates)) + list(
-        zip(swap_intermediates, swap_tos)
-    )
-    swap_from_tos = [(x[0].lower(), x[1].lower()) for x in swap_from_tos]
-
-    # Extract transaction sender from traces
-    tx_sender = None
-    if traces:
-        trace0 = traces[0]
-        if trace0.trace_address == "":
-            tx_sender = trace0.from_address
-
-    transfer_edges = [
-        (flow.from_address, flow.to_address) for flow in transfer_asset_flows
-    ]
-
     # Build graph
     G = nx.DiGraph()
     G.add_edges_from(all_from_tos)
@@ -580,7 +570,13 @@ def handle_general_swap(
     # assert nx.is_weakly_connected(G), "Graph is not weakly connected"
 
     if visualize:
-        visualize_graph(G, tx_hash, swap_from_tos, transfer_edges, tx_sender)
+        tx_sender = None
+        if traces and traces[0].trace_address == "":
+            tx_sender = traces[0].from_address
+        transfer_edges = [
+            (flow.from_address, flow.to_address) for flow in transfer_asset_flows
+        ]
+        visualize_graph(G, tx_hash, get_swap_edges(dlogs), transfer_edges, tx_sender)
 
     # Check if we can find a eulerian path
     if nx.is_eulerian(G):
