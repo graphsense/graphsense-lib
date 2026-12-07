@@ -369,10 +369,13 @@ def get_split_swap(
     another address than the payer's (swap and send, swap and bridge).
 
     The payer is the first of payers that only paid, one asset (see
-    get_trade_amounts), and no dust of ether (DUST_WEI). The receiver only got, an asset the payer did not
-    pay, and not straight from the payer (that is a side payment); of
-    several, the one that got the biggest amount (the first in the flows of
-    those that got as much). Neither is one of not_swappers."""
+    get_trade_amounts), and no dust of ether (DUST_WEI). The receiver only
+    got, an asset the payer did not pay that a venue paid out in the tx (not
+    one a token contract made up, e.g. by a hook), and not straight from the
+    payer (that is a side payment). Of several receivers of that asset, it is
+    the one that got the most (the first in the flows of those that got as
+    much); receivers of different assets make no swap, their amounts do not
+    compare. Neither is one of not_swappers."""
     payer = None
     for address in payers:
         if address is None or address.lower() in not_swappers:
@@ -391,6 +394,11 @@ def get_split_swap(
         for flow in all_asset_flows
         if flow.from_address.lower() == payer
     }
+    paid_out_by_venues = {
+        asset_class(flow.asset)
+        for flow in all_asset_flows
+        if flow.from_address.lower() in venues
+    }
     receipts = []
     for address in dict.fromkeys(flow.to_address.lower() for flow in all_asset_flows):
         if address == payer or address in not_swappers:
@@ -401,10 +409,12 @@ def get_split_swap(
         receipts += [
             (amount.amount, address, (cls, amount))
             for cls, amount in got.items()
-            if cls != paid[0] and (address, cls) not in paid_by_payer
+            if cls != paid[0]
+            and (address, cls) not in paid_by_payer
+            and cls in paid_out_by_venues
         ]
-    if not receipts:
-        return None
+    if len({cls for _, _, (cls, _) in receipts}) != 1:
+        return None  # nothing bought, or amounts of assets that do not compare
     _, receiver, bought = max(receipts, key=lambda receipt: receipt[0])
     return payer, receiver, paid, bought
 

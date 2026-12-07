@@ -1210,3 +1210,33 @@ def test_of_two_receivers_of_as_much_the_first_is_the_receiver():
     [swap] = detect(logs, [call(0, USER, ROUTER)])
 
     assert swap.toAddress == OWNER
+
+
+def test_a_token_a_token_contract_hands_out_is_not_what_the_payer_bought():
+    """In the tx a token contract sends a huge amount of its token to a third
+    address (e.g. by a transfer hook): no venue paid it out, so that address
+    is not the receiver of the swap."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, OWNER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, OWNER),
+        transfer(13, TOKEN_C, TOKEN_C, RELAYER, 10**30),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.toAddress, swap.toAsset) == (OWNER, TOKEN_B)
+
+
+def test_receivers_of_different_assets_make_no_swap():
+    """Two addresses get two different assets for the user's payment: which
+    one got the swap does not follow from amounts of different assets."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, OWNER, 490),
+        uniswap_v2_swap(12, POOL, ROUTER, OWNER),
+        transfer(13, TOKEN_C, POOL_2, RELAYER, 500),
+        uniswap_v2_swap(14, POOL_2, ROUTER, RELAYER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []
