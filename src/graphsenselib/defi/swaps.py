@@ -339,6 +339,23 @@ def get_net_amounts(
     return given, got
 
 
+def get_traded_assets(address: str, tx_flows: TxFlows, venues: frozenset) -> set:
+    """The asset classes address paid to an address that pays in the tx, a
+    venue or the zero address (a burn): no side payment (see
+    get_trade_amounts)."""
+    address = address.lower()
+    return {
+        asset_class(flow.asset)
+        for flow in tx_flows.of(address)
+        if flow.from_address.lower() == address
+        and (
+            flow.to_address.lower() in tx_flows.payers
+            or flow.to_address.lower() in venues
+            or flow.to_address.lower() == ZERO_ADDRESS
+        )
+    }
+
+
 def get_trade_amounts(
     address: str, tx_flows: TxFlows, venues: frozenset
 ) -> Tuple[Dict[str, NetAmount], Dict[str, NetAmount]]:
@@ -353,17 +370,8 @@ def get_trade_amounts(
     address = address.lower()
     given, got = get_net_amounts(address, tx_flows.of(address))
     if len(given) > 1:
-        paid_to_counterparties = {
-            asset_class(flow.asset)
-            for flow in tx_flows.of(address)
-            if flow.from_address.lower() == address
-            and (
-                flow.to_address.lower() in tx_flows.payers
-                or flow.to_address.lower() in venues
-                or flow.to_address.lower() == ZERO_ADDRESS
-            )
-        }
-        side_payments = {cls for cls in given if cls not in paid_to_counterparties}
+        traded = get_traded_assets(address, tx_flows, venues)
+        side_payments = {cls for cls in given if cls not in traded}
         if len(given) - len(side_payments) == 1:
             given = {c: a for c, a in given.items() if c not in side_payments}
     return given, got
@@ -392,7 +400,8 @@ def get_split_swap(
     another address than the payer's (swap and send, swap and bridge).
 
     The payer is the first of payers that only paid, one asset (see
-    get_trade_amounts), and no dust of ether (DUST_WEI). The receiver only
+    get_trade_amounts), no side payment and no dust of ether (DUST_WEI).
+    The receiver only
     got, an asset the payer did not pay that a venue paid out in the tx (not
     one a token contract made up, e.g. by a hook), and not straight from the
     payer an asset the payer paid net (that is a side payment, e.g. a tip;
@@ -409,6 +418,8 @@ def get_split_swap(
             [paid] = given.items()
             if paid[0] == ETH_PLACEHOLDER_ADDRESS and paid[1].amount < DUST_WEI:
                 continue  # e.g. the 1 wei a bot's sender pays the bot
+            if paid[0] not in get_traded_assets(address, tx_flows, venues):
+                continue  # only a side payment, e.g. a bribe to the builder
             payer = address.lower()
             break
     if payer is None:

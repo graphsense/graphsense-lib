@@ -1249,6 +1249,41 @@ def test_dust_of_ether_paid_to_a_bot_is_no_swap():
     assert detect(logs, [call(0, FILLER_EOA, BOT, value=1)]) == []
 
 
+def test_a_bribe_to_the_block_builder_pays_for_no_swap():
+    """The bot the sender calls only bribes the block builder, and a pool
+    pays a token out to another address in the tx (as in tx
+    0xa28b1d967f70a79b5115480e41690708efe7b4b0e736c62a74c5bc256986ecd7): the
+    bribe went to an address that pays nothing and is no venue, it bought
+    nothing."""
+    logs = [
+        transfer(10, TOKEN_A, ROUTER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, OWNER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, OWNER),
+    ]
+    traces = [call(0, USER, BOT), call(1, BOT, BUILDER, 5 * 10**16, "0")]
+
+    assert detect(logs, traces) == []
+
+
+def test_the_gas_refund_of_an_entry_point_pays_for_no_swap():
+    """An ERC-4337 entry point refunds the bundler that sends the tx its gas,
+    and a smart account swaps for another address (as in tx
+    0xfa7822716a6cd8d8247689320937ae9c3e95b963f683bd1e7edf7d7e88b5bf86): the
+    refund is no payment for that swap."""
+    logs = [
+        transfer(10, TOKEN_A, MAKER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, OWNER, 990),
+        uniswap_v2_swap(12, POOL, MAKER, OWNER),
+    ]
+    traces = [
+        call(0, RELAYER, REACTOR),
+        call(1, REACTOR, MAKER, trace_address="0"),
+        call(2, REACTOR, RELAYER, 10**14, "1"),
+    ]
+
+    assert detect(logs, traces) == []
+
+
 def test_the_builder_tip_of_a_payer_is_not_what_it_bought():
     """The user pays a token for another sent to a second address, and tips
     the block builder more wei than the token amount: the builder is not the
