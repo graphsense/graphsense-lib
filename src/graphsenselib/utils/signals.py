@@ -12,9 +12,22 @@ SHUTDOWN_SIGNAL_CNT = 0
 # unregister_ctrlc_shutdown_handler.
 _PREVIOUS_HANDLERS = {}
 _AT_FORK_REGISTERED = False
+# The process that installed _interrupt_on_sigterm; forked children inherit the
+# handler and must not unwind on it.
+_INSTALLED_IN_PID = None
 
 
 def _interrupt_on_sigterm(signum, frame):
+    if os.getpid() != _INSTALLED_IN_PID:
+        # A forked child got SIGTERM before _default_sigterm_in_forked_child
+        # ran, e.g. during another library's at-fork hook. An exception there
+        # is swallowed ("Exception ignored in ..."), so the child would live
+        # on: a Pool worker then blocks on the task queue lock that
+        # Pool.terminate() holds while it joins the workers, and both hang.
+        # Die the default way instead.
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        return
     raise KeyboardInterrupt(f"Received {signal.Signals(signum).name}")
 
 
@@ -32,8 +45,9 @@ def install_sigterm_as_interrupt():
     Forked children (multiprocessing.Pool workers) get SIG_DFL back, see
     _default_sigterm_in_forked_child.
     """
-    global _AT_FORK_REGISTERED
+    global _AT_FORK_REGISTERED, _INSTALLED_IN_PID
     if threading.current_thread() is threading.main_thread():
+        _INSTALLED_IN_PID = os.getpid()
         signal.signal(signal.SIGTERM, _interrupt_on_sigterm)
         if not _AT_FORK_REGISTERED:
             os.register_at_fork(after_in_child=_default_sigterm_in_forked_child)

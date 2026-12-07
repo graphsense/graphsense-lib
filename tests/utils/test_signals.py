@@ -85,3 +85,51 @@ def test_forked_pool_workers_die_quietly_on_terminate():
     assert "Received SIGTERM" not in out.stderr, out.stderr
     assert "Traceback" not in out.stderr, out.stderr
     assert out.stdout.split("\n")[:-1] == ["no exit 1", "True"]
+
+
+# A pool closed right after it started (e.g. a repo with no tagpacks to
+# insert): terminate() SIGTERMs a worker that is still running another
+# library's at-fork hook, before _default_sigterm_in_forked_child resets the
+# handler. Python
+# swallows exceptions raised in at-fork hooks ("Exception ignored in ..."), so
+# the worker survives the one SIGTERM Pool sends and blocks on the task queue
+# lock the parent holds for good; the parent waits in join() forever. A slow
+# hook registered first widens that window to hit it every time.
+SLOW_HOOK_POOL_SCRIPT = textwrap.dedent(
+    """
+    import os, signal, threading, time
+    from multiprocessing import get_context
+    from graphsenselib.utils import signals
+
+    os.register_at_fork(after_in_child=lambda: time.sleep(0.05))
+    signals.install_sigterm_as_interrupt()
+
+    workers = []
+
+    def watchdog():
+        time.sleep(30)
+        for w in workers:
+            os.kill(w.pid, signal.SIGKILL)
+        print("hang", flush=True)
+        os._exit(1)
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    for _ in range(10):
+        with get_context("fork").Pool(processes=6) as pool:
+            workers = list(pool._pool)
+            list(pool.imap_unordered(abs, iter([]), chunksize=10))
+    print("done")
+    """
+)
+
+
+def test_pool_closed_while_workers_run_at_fork_hooks_does_not_hang():
+    out = subprocess.run(
+        [sys.executable, "-c", SLOW_HOOK_POOL_SCRIPT],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert out.stdout.split("\n")[:-1] == ["done"], out.stderr
+    assert out.returncode == 0, out.stderr
+    assert "Received SIGTERM" not in out.stderr, out.stderr
