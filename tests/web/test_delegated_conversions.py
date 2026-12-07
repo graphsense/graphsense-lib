@@ -620,17 +620,42 @@ def test_a_paired_bridge_replaces_only_the_half_bridge_it_names():
     assert half["to_asset_transfer"] == "pending"
 
 
-def test_a_local_row_naming_a_leg_of_a_paired_bridge_is_dropped():
-    """It is that bridge too; transfers are compared in lower case and
-    without 0x."""
-    swap = dataclasses.replace(LOCAL_SWAP, toPayment=f"0X{CCTP_BURN[2:].upper()}_T694")
+BURN_LEG = f"0X{CCTP_BURN[2:].upper()}_T694"  # BRIDGE_ROW's from leg, as typed
+
+
+@pytest.mark.parametrize(
+    "leg",
+    [{"fromPayment": BURN_LEG}, {"toPayment": f"{ARB_MINT[2:].upper()}_T8"}],
+)
+def test_a_local_row_naming_a_leg_of_a_paired_bridge_in_its_role_is_dropped(leg):
+    """A row paying what the bridge pays, or receiving what it pays out, is
+    that bridge too; transfers are compared in lower case and without 0x."""
+    row = dataclasses.replace(LOCAL_SWAP, **leg)
+    with patch(
+        "graphsenselib.defi.swaps.get_swap_from_decoded_logs", return_value=[row]
+    ):
+        client, _, _ = make_client(
+            backend_answer=httpx.Response(200, json=[BRIDGE_ROW])
+        )
+        assert client.get(CONVERSIONS).json() == [BRIDGE_ROW]
+
+
+def test_a_swap_whose_payout_a_paired_bridge_carries_on_stays():
+    """Swap and bridge in one tx: the USDC the swap bought is what the burn
+    sends to arb, so the swap's to leg is the bridge's from leg. The two are
+    separate conversions, and the swap does not vanish when the backend
+    answers."""
+    swap = dataclasses.replace(LOCAL_SWAP, toPayment=BURN_LEG)
     with patch(
         "graphsenselib.defi.swaps.get_swap_from_decoded_logs", return_value=[swap]
     ):
         client, _, _ = make_client(
             backend_answer=httpx.Response(200, json=[BRIDGE_ROW])
         )
-        assert client.get(CONVERSIONS).json() == [BRIDGE_ROW]
+        assert client.get(CONVERSIONS).json() == [
+            {**LOCAL_ROW, "to_asset_transfer": BURN_LEG},
+            BRIDGE_ROW,
+        ]
 
 
 @pytest.mark.parametrize("placeholder", ["pending", "Unknown"])

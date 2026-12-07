@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [Unreleased]
+
+### Web API + Python client
+
+#### Fixed
+- **A swap whose bought asset goes into a bridge is no longer dropped when the external backend pairs that bridge.** `GET /{network}/txs/{tx}/conversions` removed every local conversion that named a leg of a paired bridge, so a swap of ETH for USDC that the tx then sends to arb through CCTP lost its `dex_swap` row and kept only the `bridge_tx` row. Without the backend, both rows were returned. A paired bridge now removes only a local row that names one of its legs in the same role (it pays what the bridge pays, or gets what the bridge pays out), which is the bridge itself. A swap whose payout the bridge carries on, or that spends the bridge's payout, stays.
+
 ## [2.24.1] - 2026-12-07
 
 Fixes a hang of `tagpack-tool sync` and of other commands that run a worker pool. The API version stays 2.22.0 (no OpenAPI change, no new Python client).

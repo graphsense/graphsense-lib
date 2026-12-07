@@ -115,6 +115,9 @@ async def get_tx_conversions(
     network on that side, or a bare tx with matching asset and amount);
     a half no row names stays, a row naming no half
     was not asked for and is dropped, and an ambiguous match keeps the half.
+    A paired row also drops a local row naming one of its legs in the same
+    role (it is that bridge); a swap whose payout the bridge carries on, or
+    that spends the bridge's payout, stays.
     A half of the backend leaves our half in place; ours takes its
     partial_reason (it could not pair the leg for now), where ours has
     none its transfer id, and the other chain's name where ours is unknown.
@@ -176,9 +179,18 @@ async def get_tx_conversions(
     ]
     paired = [row for row, _ in accepted]
     replaced = {i for _, i in accepted}
-    # Only accepted pairs may remove local conversions naming their legs.
-    named = set().union(*map(_asset_transfers, paired))
-    local = [row for row in rows if not _asset_transfers(row) & named]
+    # Only accepted pairs may remove local conversions, and only those naming
+    # a pair's leg in the same role: a row paying what the bridge pays, or
+    # receiving what it pays out, is that bridge. A swap whose payout the
+    # bridge carries on, or that spends the bridge's payout, is one of its own.
+    paid = set().union(*(_asset_transfers(row, "from") for row in paired))
+    received = set().union(*(_asset_transfers(row, "to") for row in paired))
+    local = [
+        row
+        for row in rows
+        if not _asset_transfers(row, "from") & paid
+        and not _asset_transfers(row, "to") & received
+    ]
     kept = [
         _with_reason(half, unpaired)
         for i, half in enumerate(halves)
@@ -333,14 +345,12 @@ def _names_leg(row: ExternalConversion, half: ExternalConversion) -> bool:
     return False
 
 
-def _asset_transfers(row: ExternalConversion) -> Set[str]:
-    """The asset transfers a row names, in lower case and without 0x. The
-    placeholders of a half or partial bridge ("pending", "unknown") name none."""
-    transfers = (
-        transfer.lower().removeprefix("0x")
-        for transfer in (row.from_asset_transfer, row.to_asset_transfer)
-    )
-    return {transfer for transfer in transfers if transfer not in _PLACEHOLDERS}
+def _asset_transfers(row: ExternalConversion, side: str) -> Set[str]:
+    """The asset transfer a row names on side ("from" or "to"), in lower case
+    and without 0x. The placeholders of a half or partial bridge ("pending",
+    "unknown") name none."""
+    transfer = getattr(row, f"{side}_asset_transfer").lower().removeprefix("0x")
+    return set() if transfer in _PLACEHOLDERS else {transfer}
 
 
 async def list_tx_flows(
