@@ -325,7 +325,7 @@ def get_trade_amounts(
 
     A side payment is no paid asset: one that went only to addresses that
     pay nothing in the tx and are no venue (venues: see
-    get_swap_from_flows), e.g. a tip to the block builder in ether
+    get_swaps_from_flows), e.g. a tip to the block builder in ether
     next to a swap of tokens. Only one paid asset is kept that way."""
     address = address.lower()
     given, got = get_net_amounts(address, all_asset_flows)
@@ -446,25 +446,60 @@ def create_payment_identifier(
     return payment
 
 
-def get_swap_from_flows(
+def get_legs(
+    address: str, all_asset_flows: List[AssetFlow]
+) -> List[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
+    """(paid, bought) of each counterparty of address (in the order of the
+    flows) that address paid one asset and got another from, net: the swaps
+    of a bot that buys several tokens at several pools."""
+    address = address.lower()
+    counterparties = dict.fromkeys(
+        flow.to_address.lower()
+        if flow.from_address.lower() == address
+        else flow.from_address.lower()
+        for flow in all_asset_flows
+        if address in (flow.from_address.lower(), flow.to_address.lower())
+    )
+    legs = []
+    for counterparty in counterparties:
+        given, got = get_net_amounts(
+            address,
+            [
+                flow
+                for flow in all_asset_flows
+                if counterparty in (flow.from_address.lower(), flow.to_address.lower())
+            ],
+        )
+        if len(given) == 1 and len(got) == 1:
+            [paid] = given.items()
+            [bought] = got.items()
+            legs.append((paid, bought))
+    return legs
+
+
+def get_swaps_from_flows(
     all_asset_flows: List[AssetFlow],
     transfer_asset_flows: List[AssetFlow],
     traces: List[Trace],
     logs_raw: List[Dict[str, Any]],
     swapper: Optional[str] = None,
     venues: frozenset = frozenset(),
-) -> Optional[ExternalSwap]:
-    """The swap of the swapper in a tx whose asset flows are all_asset_flows.
+) -> List[ExternalSwap]:
+    """The swaps in a tx whose asset flows are all_asset_flows.
 
     swapper: the address that swaps, when the tx names it (get_named_swapper).
     Otherwise it is the first that swapped (see swapped) of the sender of the
     tx, the contract it called (a smart wallet or a trading contract that
-    swaps for itself) and the senders of the transfers, in their order. A
-    venue (venues: the addresses that emit the swap events) or a token
-    contract is never the swapper: a pool pays out first, a token contract
-    can sell its fees in the tx. Nor is a contract that only passes assets
-    on, keeping no more than one of them (e.g. a filler's profit): it swaps
-    for someone else."""
+    swaps for itself) and the senders of the flows, in this order. One that
+    paid and got several assets swaps at each counterparty it paid one asset
+    and got another from (get_legs), a swap each. A venue (venues: the
+    addresses that emit the swap events) or a token contract is never the
+    swapper: a pool pays out first, a token contract can sell its fees in the
+    tx. Nor is a contract that only passes assets on, keeping no more than
+    one of them (e.g. a filler's profit): it swaps for someone else. The
+    other side of the swap (a maker, a pool whose events are unknown) is not
+    reported. If no address swapped, the swap can be one whose bought asset
+    goes to another address (get_split_swap)."""
     trace0 = traces[0]
     assert (
         trace0.trace_address == ""
@@ -472,41 +507,42 @@ def get_swap_from_flows(
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
     not_swappers = venues | {flow.asset for flow in all_asset_flows} | {ZERO_ADDRESS}
-    receiver = None
-    if swapper is None:
-        candidates = [trace0.from_address, trace0.to_address] + [
-            flow.from_address for flow in transfer_asset_flows
-        ]
-        swapper = next(
-            (
-                address
-                for address in candidates
-                if address is not None
-                and address.lower() not in not_swappers
-                and swapped(address, all_asset_flows, venues)
-            ),
-            None,
-        )
+    trades = []  # (swapper, receiver, paid, bought)
     if swapper is not None:
         # What the swapper paid and got, net: refunds, fees and a sell split
         # over several routes are several transfers of one asset.
         amounts = get_swap_amounts(swapper, all_asset_flows, venues)
         if amounts is None:
             logger.warning(f"{swapper} did not pay one asset for another, {tx_hash}")
-            return None
-        (paid_asset, paid), (bought_asset, bought) = amounts
-        receiver = swapper
+            return []
+        trades.append((swapper, swapper, *amounts))
     else:
-        split = get_split_swap(
-            [trace0.from_address, trace0.to_address],
-            all_asset_flows,
-            venues,
-            not_swappers,
-        )
-        if split is None:
-            logger.warning(f"No address paid one asset for another, {tx_hash}")
-            return None
-        swapper, receiver, (paid_asset, paid), (bought_asset, bought) = split
+        candidates = [trace0.from_address, trace0.to_address] + [
+            flow.from_address for flow in all_asset_flows
+        ]
+        for address in dict.fromkeys(a.lower() for a in candidates if a is not None):
+            if address in not_swappers:
+                continue
+            amounts = get_swap_amounts(address, all_asset_flows, venues)
+            if amounts is not None:
+                trades = [(address, address, *amounts)]
+                break
+            given, got = get_trade_amounts(address, all_asset_flows, venues)
+            legs = get_legs(address, all_asset_flows) if given and got else []
+            if legs:
+                trades = [(address, address, *leg) for leg in legs]
+                break
+        if not trades:
+            split = get_split_swap(
+                [trace0.from_address, trace0.to_address],
+                all_asset_flows,
+                venues,
+                not_swappers,
+            )
+            if split is None:
+                logger.warning(f"No address paid one asset for another, {tx_hash}")
+                return []
+            trades.append(split)
     minted = {
         asset_class(flow.asset)
         for flow in transfer_asset_flows
@@ -517,26 +553,31 @@ def get_swap_from_flows(
         for flow in transfer_asset_flows
         if flow.to_address.lower() == ZERO_ADDRESS
     }
-    if bought_asset in minted or paid_asset in burned:
-        # adding or removing liquidity, staking, a vault deposit: the token
-        # contract makes or destroys the asset, no counterparty trades it
-        logger.warning(f"Swapper's asset is minted or burned, no swap, {tx_hash}")
-        return None
-
-    return ExternalSwap(
-        fromAddress=swapper,
-        toAddress=receiver,
-        fromAsset=normalize_asset(paid.biggest.asset),
-        toAsset=normalize_asset(bought.biggest.asset),
-        fromAmount=paid.amount,  # type: ignore[arg-type]
-        toAmount=bought.amount,  # type: ignore[arg-type]
-        fromPayment=create_payment_identifier(
-            tx_hash, paid.biggest.source_type, paid.biggest.source_index
-        ),
-        toPayment=create_payment_identifier(
-            tx_hash, bought.biggest.source_type, bought.biggest.source_index
-        ),
-    )
+    swaps = []
+    for from_address, to_address, (paid_asset, paid), (bought_asset, bought) in trades:
+        if bought_asset in minted or paid_asset in burned:
+            # adding or removing liquidity, staking, a vault deposit: the
+            # token contract makes or destroys the asset, no counterparty
+            # trades it
+            logger.warning(f"Swapper's asset is minted or burned, no swap, {tx_hash}")
+            continue
+        swaps.append(
+            ExternalSwap(
+                fromAddress=from_address,
+                toAddress=to_address,
+                fromAsset=normalize_asset(paid.biggest.asset),
+                toAsset=normalize_asset(bought.biggest.asset),
+                fromAmount=paid.amount,  # type: ignore[arg-type]
+                toAmount=bought.amount,  # type: ignore[arg-type]
+                fromPayment=create_payment_identifier(
+                    tx_hash, paid.biggest.source_type, paid.biggest.source_index
+                ),
+                toPayment=create_payment_identifier(
+                    tx_hash, bought.biggest.source_type, bought.biggest.source_index
+                ),
+            )
+        )
+    return swaps
 
 
 # def handle_order_record_swap(
@@ -675,10 +716,10 @@ def handle_general_swap(
     swapper: Optional[str] = None,
     unlisted_swap_venues: frozenset = frozenset(),
     other_venues: frozenset = frozenset(),
-) -> Optional[ExternalSwap]:
+) -> List[ExternalSwap]:
     """Handle general swap detection from the asset flows of the tx.
 
-    swapper: see get_swap_from_flows. unlisted_swap_venues, other_venues: see
+    swapper: see get_swaps_from_flows. unlisted_swap_venues, other_venues: see
     get_swap_from_decoded_logs."""
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
@@ -703,7 +744,7 @@ def handle_general_swap(
     # not by a token transfer, e.g. at a Uniswap v4 pool.
     if len(all_asset_flows) < 2:
         logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
-        return None
+        return []
     venues = (
         unlisted_swap_venues
         | other_venues
@@ -727,7 +768,7 @@ def handle_general_swap(
         ]
         visualize_graph(G, tx_hash, get_swap_edges(dlogs), transfer_edges, tx_sender)
 
-    return get_swap_from_flows(
+    return get_swaps_from_flows(
         all_asset_flows,
         transfer_asset_flows,
         traces,
@@ -929,7 +970,7 @@ def get_swap_from_decoded_logs(
     #    swaps += [handle_order_record_swap(dlogs, logs_raw)]
     if strategy == SwapStrategy.SWAP:
         swapper = get_named_swapper(dlogs, parsed_input)
-        swap = handle_general_swap(
+        general_swaps = handle_general_swap(
             dlogs,
             logs_raw,
             traces,
@@ -938,10 +979,10 @@ def get_swap_from_decoded_logs(
             unlisted_swap_venues,
             other_venues,
         )
-        if swap is None and swapper is not None:
+        if not general_swaps and swapper is not None:
             # the address that the tx names did not swap in it: detect as for
             # a tx that names nobody
-            swap = handle_general_swap(
+            general_swaps = handle_general_swap(
                 dlogs,
                 logs_raw,
                 traces,
@@ -950,7 +991,7 @@ def get_swap_from_decoded_logs(
                 unlisted_swap_venues,
                 other_venues,
             )
-        swaps += [swap]
+        swaps += general_swaps
     elif strategy == SwapStrategy.COW_SETTLEMENT:
         swaps += handle_cow_settlement(dlogs, logs_raw, traces)
 

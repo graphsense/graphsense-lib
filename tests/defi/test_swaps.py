@@ -614,7 +614,8 @@ def test_a_contract_that_only_passes_assets_on_is_not_the_swapper():
 def test_several_transfers_of_the_same_asset_both_ways_are_no_swap():
     """The sender of an arbitrage sends ether along and gets it back together
     with its profit. It only moves ether, in several transfers; summing them
-    would make a swap of ether for ether."""
+    would make a swap of ether for ether. (The router, which sold a token of
+    its own at the pool, swapped.)"""
     logs = [
         transfer(10, TOKEN_A, ROUTER, POOL, 1000),
         transfer(11, TOKEN_B, POOL, ROUTER, 998),
@@ -626,12 +627,15 @@ def test_several_transfers_of_the_same_asset_both_ways_are_no_swap():
         call(2, ROUTER, USER, value=7, trace_address="1"),
     ]
 
-    assert detect(logs, traces) == []
+    swaps = detect(logs, traces)
+
+    assert USER not in {swap.fromAddress for swap in swaps}
+    assert all(swap.fromAsset != swap.toAsset for swap in swaps)
 
 
-def test_two_assets_on_one_side_are_not_one_swap():
+def test_two_tokens_sold_for_one_at_two_pools_are_two_swaps():
     """The user sells two tokens for one in a single tx. There is no single
-    sell asset, so no swap is reported."""
+    sell asset: what it paid each pool and got from it is a swap."""
     logs = [
         transfer(10, TOKEN_A, USER, POOL, 600),
         transfer(11, TOKEN_B, POOL, USER, 590),
@@ -641,7 +645,12 @@ def test_two_assets_on_one_side_are_not_one_swap():
         uniswap_v2_swap(15, POOL_2, ROUTER, USER),
     ]
 
-    assert detect(logs, [call(0, USER, ROUTER)]) == []
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert [
+        (swap.fromAddress, swap.fromAsset, swap.fromAmount, swap.toAsset, swap.toAmount)
+        for swap in swaps
+    ] == [(USER, TOKEN_A, 600, TOKEN_B, 590), (USER, TOKEN_C, 400, TOKEN_B, 395)]
 
 
 STARGATE_POOL = "0x" + "5a" * 20
@@ -1240,3 +1249,29 @@ def test_receivers_of_different_assets_make_no_swap():
     ]
 
     assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_a_bot_that_buys_several_tokens_swaps_at_each_pool():
+    """A bot pays WETH at three pools for three tokens (as in tx
+    0xf51ed7605a07f8786973b54b68f6caaf6ed4720231c677d6f4e0de17cd900d7c):
+    three swaps, of what it paid each pool."""
+    token_d = "0x" + "d0" * 20
+    logs = [
+        transfer(10, WETH, BOT, POOL, 100),
+        transfer(11, TOKEN_A, POOL, BOT, 1000),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, WETH, BOT, POOL_2, 200),
+        transfer(14, TOKEN_B, POOL_2, BOT, 2000),
+        uniswap_v2_swap(15, POOL_2, BOT, BOT),
+        transfer(16, WETH, BOT, STARGATE_POOL, 300),
+        transfer(17, token_d, STARGATE_POOL, BOT, 3000),
+        uniswap_v2_swap(18, STARGATE_POOL, BOT, BOT),
+    ]
+
+    swaps = detect(logs, [call(0, FILLER_EOA, BOT, value=1)])
+
+    assert [(s.fromAddress, s.fromAmount, s.toAsset, s.toAmount) for s in swaps] == [
+        (BOT, 100, TOKEN_A, 1000),
+        (BOT, 200, TOKEN_B, 2000),
+        (BOT, 300, token_d, 3000),
+    ]
