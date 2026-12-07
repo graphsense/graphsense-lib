@@ -917,3 +917,49 @@ def test_a_swap_next_to_an_unrelated_transfer_is_found():
     [swap] = detect(logs, [call(0, USER, ROUTER)])
 
     assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (USER, TOKEN_A, TOKEN_B)
+
+
+POOL_2 = "0x" + "c2" * 20
+
+
+def uniswap_v1_token_purchase(log_index, exchange, buyer, eth_sold, tokens_bought):
+    """Uniswap v1 exchanges index all three fields of their trade events."""
+    return raw_log(
+        log_index,
+        exchange,
+        "TokenPurchase(address,uint256,uint256)",
+        topics=(buyer, f"0x{eth_sold:064x}", f"0x{tokens_bought:064x}"),
+    )
+
+
+def test_ether_for_a_token_at_a_uniswap_v1_exchange_is_a_swap():
+    logs = [
+        transfer(10, TOKEN_B, POOL, USER, 990),
+        uniswap_v1_token_purchase(11, POOL, USER, 1000, 990),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, POOL, value=1000)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (USER, "native", 1000)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
+
+
+def test_a_uniswap_v1_exchange_is_never_the_guessed_swapper():
+    """A bot buys a token at a Uniswap v1 exchange and sells it at a second
+    pool, and its sender keeps the profit in ether (as tx
+    0x45679c6dc6ee5b9cbc401d0e7325bff568044e02ddaa522cadbbe75121df1f1a).
+    No one but the two venues swapped: the exchange is a venue, too."""
+    logs = [
+        transfer(10, TOKEN_A, POOL, BOT, 1000),
+        uniswap_v1_token_purchase(11, POOL, BOT, 1000, 1000),
+        transfer(12, TOKEN_A, BOT, POOL_2, 1000),
+        uniswap_v2_swap(13, POOL_2, BOT, BOT),
+    ]
+    traces = [
+        call(0, FILLER_EOA, BOT),
+        call(1, POOL_2, BOT, value=1010, trace_address="0"),
+        call(2, BOT, POOL, value=1000, trace_address="1"),
+        call(3, BOT, FILLER_EOA, value=10, trace_address="2"),
+    ]
+
+    assert detect(logs, traces) == []
