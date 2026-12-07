@@ -395,6 +395,7 @@ def get_split_swap(
     tx_flows: TxFlows,
     venues: frozenset,
     not_swappers: frozenset,
+    swap_venues: frozenset,
 ) -> Optional[Tuple[str, str, Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
     """(payer, receiver, paid, bought) of a swap whose bought asset goes to
     another address than the payer's (swap and send, swap and bridge).
@@ -402,8 +403,9 @@ def get_split_swap(
     The payer is the first of payers that only paid, one asset (see
     get_trade_amounts), no side payment and no dust of ether (DUST_WEI).
 
-    The receiver only got, an asset the payer did not pay that a venue paid
-    out in the tx (not one a token contract made up, e.g. by a hook). It got
+    The receiver only got, an asset the payer did not pay that one of
+    swap_venues paid out in the tx (not one a token contract made up, e.g.
+    by a hook, nor the fee a bridge pays its messenger). It got
     it not from a token contract (other than WETH, which unwraps), and not
     straight from the payer if the payer paid that asset net (that is a side
     payment, e.g. a tip; the payer can pass the bought asset on). Of several
@@ -436,7 +438,7 @@ def get_split_swap(
     paid_out_by_venues = {
         asset_class(flow.asset)
         for flow in tx_flows.flows
-        if flow.from_address.lower() in venues
+        if flow.from_address.lower() in swap_venues
     }
     # a token contract that pays out (e.g. the ether a tax token sells its
     # tax for, to its marketing wallet) pays no swap; WETH pays unwrapped ether
@@ -519,8 +521,13 @@ def get_swaps_from_flows(
     swapper: Optional[str] = None,
     venues: frozenset = frozenset(),
     order_maker: Optional[str] = None,
+    swap_venues: Optional[frozenset] = None,
 ) -> List[ExternalSwap]:
     """The swaps in a tx whose asset flows are all_asset_flows.
+
+    swap_venues: the venues that pay out swaps, those that emit swap events
+    or are known by address (venues if None); a venue marked only by a venue
+    event, e.g. a bridge, pays out no bought asset (see get_split_swap).
 
     swapper: the address that swaps, when the tx names it (get_named_swapper).
     Otherwise it is the first that swapped (see get_swap_amounts) of the
@@ -576,6 +583,7 @@ def get_swaps_from_flows(
                 tx_flows,
                 venues,
                 not_swappers,
+                venues if swap_venues is None else swap_venues,
             )
             if split is None:
                 logger.warning(f"No address paid one asset for another, {tx_hash}")
@@ -784,9 +792,9 @@ def handle_general_swap(
     if len(all_asset_flows) < 2:
         logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
         return []
-    venues = (
+    swap_venues = (
         unlisted_swap_venues
-        | other_venues
+        | (other_venues & VENUE_ADDRESSES)
         | frozenset(
             dlog["address"].lower()
             for dlog in dlogs
@@ -813,8 +821,9 @@ def handle_general_swap(
         traces,
         logs_raw,
         swapper=swapper,
-        venues=venues,
+        venues=swap_venues | other_venues,
         order_maker=order_maker,
+        swap_venues=swap_venues,
     )
 
 

@@ -1271,6 +1271,15 @@ def test_a_bridge_is_never_the_swapper():
     assert ALLBRIDGE not in {swap.fromAddress for swap in detect(logs, traces)}
 
 
+def test_the_fee_a_bridge_pays_its_messenger_is_no_bought_asset():
+    """The user only paid the token, and the messenger got ether from a
+    venue: but the bridge is marked by a venue event only, it pays out no
+    swap. Bridging is no swap."""
+    logs, traces = allbridge_bridging(10)
+
+    assert detect(logs, traces) == []
+
+
 def test_a_called_venue_is_never_the_swapper():
     """The user calls a Uniswap v1 exchange and has the bought token sent to
     another address: the exchange paid one asset and got another, but it is
