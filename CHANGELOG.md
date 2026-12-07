@@ -14,7 +14,14 @@ Use one changelog file, but separate entries by track in each release window.
 
 ### Web API + Python client
 
+#### Changed
+- **`GET /eth/txs/{tx}/conversions` finds most swaps by what each address paid and got, net per asset.** On a sample of 102,934 eth txs (3,000 random blocks), it reports 95.6 % of the 10,740 swaps of an offline reference labelling right, in place of 69.2 %, and 23 txs without a swap get one, in place of 267. The swapper is the sender of the tx if it swapped, else the contract it calls, else the first other address that swapped; a pool or other venue, a token contract and the zero address are never the swapper. Refunds, fees, side payments (e.g. a tip to the block builder) and amounts an address only passed on are not part of a swap. A swap of an asset that the tx mints or burns (adding liquidity, a vault deposit) is no swap.
+- **A tx can have several swaps, and a swap can go to another address.** A bot that pays one asset at several pools has one swap per pool. When the bought asset goes to an address other than the payer (swap and send, swap and bridge), the swap is reported for the payer with that address as `to_address`. Before, such txs had no conversion.
+- **`from_asset_transfer` and `to_asset_transfer` point to the biggest transfer of each side of a swap**, in place of the first.
+
 #### Fixed
+- **`GET /eth/txs/{tx}/conversions` no longer answers HTTP 500** for a tx with a decoded `Swap` event without a sender field, or with a contract creation that failed.
+- **More venues are known:** Uniswap v1 exchanges, Carbon DeFi (`TokensTraded`), Ambient (CrocSwapDex) and the Allbridge Core bridge (`TokensSent`, which marks no swap). A swap event that the log signatures do not decode also marks a swap tx. An NFT transfer is no amount of a token, and the ether a contract creation or self-destruct sends counts as a transfer. A WETH-style `Deposit` or `Withdrawal` counts only when the native coin moved.
 - **A swap whose bought asset goes into a bridge is no longer dropped when the external backend pairs that bridge.** `GET /{network}/txs/{tx}/conversions` removed every local conversion that named a leg of a paired bridge, so a swap of ETH for USDC that the tx then sends to arb through CCTP lost its `dex_swap` row and kept only the `bridge_tx` row. Without the backend, both rows were returned. A paired bridge now removes only a local row that names one of its legs in the same role (it pays what the bridge pays, or gets what the bridge pays out), which is the bridge itself. A swap whose payout the bridge carries on, or that spends the bridge's payout, stays.
 
 ## [2.24.1] - 2026-12-07
