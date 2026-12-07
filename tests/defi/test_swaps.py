@@ -794,20 +794,28 @@ def test_ether_and_weth_got_are_one_asset():
     assert swap.toPayment.endswith("_T11")
 
 
-def test_ether_paid_and_partly_refunded_is_no_swap():
-    """The user pays ether and gets some of it back, and nothing else: a
-    swap of ether for ether is no swap."""
+def test_ether_paid_and_partly_refunded_for_a_token_sent_on_is_one_swap():
+    """The user pays ether, gets some of it back and has the bought token
+    sent to a bridge: one swap of the ether paid net, no swap of ether for
+    ether."""
     logs = [
         transfer(10, TOKEN_B, POOL, BRIDGE, 990),
         uniswap_v2_swap(11, POOL, ROUTER, BRIDGE),
     ]
     traces = [
-        call(0, USER, ROUTER, value=1000),
-        call(1, ROUTER, USER, value=10, trace_address="0"),
-        call(2, ROUTER, POOL, value=990, trace_address="1"),
+        call(0, USER, ROUTER, value=10**18),
+        call(1, ROUTER, USER, value=10**16, trace_address="0"),
+        call(2, ROUTER, POOL, value=99 * 10**16, trace_address="1"),
     ]
 
-    assert detect(logs, traces) == []
+    [swap] = detect(logs, traces)
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (
+        USER,
+        "native",
+        99 * 10**16,
+    )
+    assert (swap.toAddress, swap.toAsset, swap.toAmount) == (BRIDGE, TOKEN_B, 990)
 
 
 BOT = "0x" + "b0" * 19 + "07"
@@ -1143,3 +1151,62 @@ def test_a_called_venue_is_never_the_swapper():
     swaps = detect(logs, [call(0, USER, POOL, value=1000)])
 
     assert POOL not in {swap.fromAddress for swap in swaps}
+
+
+def test_a_token_bought_for_another_address_is_a_swap_to_that_address():
+    """The user sells a token and has the bought token sent to a second
+    address (swap and send): the swap is from the user to that address."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, OWNER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, OWNER),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (USER, TOKEN_A, 1000)
+    assert (swap.toAddress, swap.toAsset, swap.toAmount) == (OWNER, TOKEN_B, 990)
+
+
+def test_dust_of_ether_paid_to_a_bot_is_no_swap():
+    """The sender pays its bot 1 wei to call it, and the bot ends up with a
+    token: the sender paid for no swap."""
+    logs = [
+        transfer(10, TOKEN_A, BOT, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, BOT, 990),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, TOKEN_A, POOL_2, BOT, 1000),
+        transfer(14, TOKEN_B, BOT, POOL_2, 980),
+        uniswap_v2_swap(15, POOL_2, BOT, BOT),
+    ]
+
+    assert detect(logs, [call(0, FILLER_EOA, BOT, value=1)]) == []
+
+
+def test_the_builder_tip_of_a_payer_is_not_what_it_bought():
+    """The user pays a token for another sent to a second address, and tips
+    the block builder more wei than the token amount: the builder is not the
+    receiver, the tip went straight from the user."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, OWNER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, OWNER),
+    ]
+    traces = [call(0, USER, ROUTER), call(1, USER, BUILDER, 10**15, trace_address="0")]
+
+    [swap] = detect(logs, traces)
+
+    assert (swap.toAddress, swap.toAsset) == (OWNER, TOKEN_B)
+
+
+def test_of_two_receivers_of_as_much_the_first_is_the_receiver():
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, OWNER, 495),
+        transfer(12, TOKEN_B, POOL, RELAYER, 495),
+        uniswap_v2_swap(13, POOL, ROUTER, ROUTER),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert swap.toAddress == OWNER

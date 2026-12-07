@@ -269,6 +269,10 @@ def get_asset_flows_of_address(
 
 ZERO_ADDRESS = "0x" + "00" * 20
 
+# Less ether than this (0.00001) pays for no swap: a sender pays a bot such
+# amounts to call it.
+DUST_WEI = 10**13
+
 # WETH on Ethereum. Wrapping or unwrapping ether is no swap: a swapper's
 # ether and WETH are netted as one asset.
 WRAPPED_ETHER = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
@@ -314,16 +318,15 @@ def get_net_amounts(
     return given, got
 
 
-def get_swap_amounts(
+def get_trade_amounts(
     address: str, all_asset_flows: List[AssetFlow], venues: frozenset
-) -> Optional[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
-    """((asset class, amount) paid, (asset class, amount) bought) if address
-    paid one asset and got another, net; else None.
+) -> Tuple[Dict[str, NetAmount], Dict[str, NetAmount]]:
+    """(given, got) of address as get_net_amounts, without side payments.
 
     A side payment is no paid asset: one that went only to addresses that
     pay nothing in the tx and are no venue (venues: see
     get_swap_from_flows), e.g. a tip to the block builder in ether
-    next to a swap of tokens."""
+    next to a swap of tokens. Only one paid asset is kept that way."""
     address = address.lower()
     given, got = get_net_amounts(address, all_asset_flows)
     if len(given) > 1:
@@ -340,11 +343,70 @@ def get_swap_amounts(
         }
         if len(given) - len(side_payments) == 1:
             given = {c: a for c, a in given.items() if c not in side_payments}
+    return given, got
+
+
+def get_swap_amounts(
+    address: str, all_asset_flows: List[AssetFlow], venues: frozenset
+) -> Optional[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
+    """((asset class, amount) paid, (asset class, amount) bought) if address
+    paid one asset and got another, net (see get_trade_amounts); else None."""
+    given, got = get_trade_amounts(address, all_asset_flows, venues)
     if len(given) != 1 or len(got) != 1:
         return None
     [paid] = given.items()
     [bought] = got.items()
     return paid, bought
+
+
+def get_split_swap(
+    payers: List[Optional[str]],
+    all_asset_flows: List[AssetFlow],
+    venues: frozenset,
+    not_swappers: frozenset,
+) -> Optional[Tuple[str, str, Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
+    """(payer, receiver, paid, bought) of a swap whose bought asset goes to
+    another address than the payer's (swap and send, swap and bridge).
+
+    The payer is the first of payers that only paid, one asset (see
+    get_trade_amounts), and no dust of ether (DUST_WEI). The receiver only got, an asset the payer did not
+    pay, and not straight from the payer (that is a side payment); of
+    several, the one that got the biggest amount (the first in the flows of
+    those that got as much). Neither is one of not_swappers."""
+    payer = None
+    for address in payers:
+        if address is None or address.lower() in not_swappers:
+            continue
+        given, got = get_trade_amounts(address, all_asset_flows, venues)
+        if len(given) == 1 and not got:
+            [paid] = given.items()
+            if paid[0] == ETH_PLACEHOLDER_ADDRESS and paid[1].amount < DUST_WEI:
+                continue  # e.g. the 1 wei a bot's sender pays the bot
+            payer = address.lower()
+            break
+    if payer is None:
+        return None
+    paid_by_payer = {
+        (flow.to_address.lower(), asset_class(flow.asset))
+        for flow in all_asset_flows
+        if flow.from_address.lower() == payer
+    }
+    receipts = []
+    for address in dict.fromkeys(flow.to_address.lower() for flow in all_asset_flows):
+        if address == payer or address in not_swappers:
+            continue
+        given, got = get_net_amounts(address, all_asset_flows)
+        if given:
+            continue
+        receipts += [
+            (amount.amount, address, (cls, amount))
+            for cls, amount in got.items()
+            if cls != paid[0] and (address, cls) not in paid_by_payer
+        ]
+    if not receipts:
+        return None
+    _, receiver, bought = max(receipts, key=lambda receipt: receipt[0])
+    return payer, receiver, paid, bought
 
 
 def swapped(address: str, all_asset_flows: List[AssetFlow], venues: frozenset) -> bool:
@@ -399,10 +461,9 @@ def get_swap_from_flows(
     )  # this means the trace is the first trace of the tx
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
+    not_swappers = venues | {flow.asset for flow in all_asset_flows} | {ZERO_ADDRESS}
+    receiver = None
     if swapper is None:
-        not_swappers = (
-            venues | {flow.asset for flow in all_asset_flows} | {ZERO_ADDRESS}
-        )
         candidates = [trace0.from_address, trace0.to_address] + [
             flow.from_address for flow in transfer_asset_flows
         ]
@@ -416,18 +477,26 @@ def get_swap_from_flows(
             ),
             None,
         )
-        if swapper is None:
+    if swapper is not None:
+        # What the swapper paid and got, net: refunds, fees and a sell split
+        # over several routes are several transfers of one asset.
+        amounts = get_swap_amounts(swapper, all_asset_flows, venues)
+        if amounts is None:
+            logger.warning(f"{swapper} did not pay one asset for another, {tx_hash}")
+            return None
+        (paid_asset, paid), (bought_asset, bought) = amounts
+        receiver = swapper
+    else:
+        split = get_split_swap(
+            [trace0.from_address, trace0.to_address],
+            all_asset_flows,
+            venues,
+            not_swappers,
+        )
+        if split is None:
             logger.warning(f"No address paid one asset for another, {tx_hash}")
             return None
-    sender = swapper
-
-    # What the swapper paid and got, net: refunds, fees and a sell split over
-    # several routes are several transfers of one asset.
-    amounts = get_swap_amounts(sender, all_asset_flows, venues)
-    if amounts is None:
-        logger.warning(f"{sender} did not pay one asset for another, {tx_hash}")
-        return None
-    (paid_asset, paid), (bought_asset, bought) = amounts
+        swapper, receiver, (paid_asset, paid), (bought_asset, bought) = split
     minted = {
         asset_class(flow.asset)
         for flow in transfer_asset_flows
@@ -445,8 +514,8 @@ def get_swap_from_flows(
         return None
 
     return ExternalSwap(
-        fromAddress=sender,
-        toAddress=sender,
+        fromAddress=swapper,
+        toAddress=receiver,
         fromAsset=normalize_asset(paid.biggest.asset),
         toAsset=normalize_asset(bought.biggest.asset),
         fromAmount=paid.amount,  # type: ignore[arg-type]
