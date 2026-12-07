@@ -115,16 +115,6 @@ class AssetFlow:
     source_index: int
 
 
-@dataclass
-class AmountInfo:
-    """Represents amount information for an address."""
-
-    asset: str
-    amount: int
-    source_type: str
-    source_index: int
-
-
 def is_token_transfer(dlog: Dict[str, Any]) -> bool:
     """A Transfer of an amount of a fungible token. The Transfer of an NFT
     (ERC721) has the same signature, but its third field is indexed and is
@@ -255,34 +245,6 @@ def extract_asset_flows(
         deposit_asset_flows,
         traces_asset_flows,
     )
-
-
-def get_asset_flows_of_address(
-    address: str, all_asset_flows: List[AssetFlow]
-) -> Tuple[List[AmountInfo], List[AmountInfo]]:
-    """Get incoming and outgoing asset flows for a specific address."""
-    outgoing_amounts = [
-        AmountInfo(
-            asset=flow.asset,
-            amount=flow.amount,
-            source_type=flow.source_type,
-            source_index=flow.source_index,
-        )
-        for flow in all_asset_flows
-        if flow.from_address.lower() == address.lower()
-    ]
-    incoming_amounts = [
-        AmountInfo(
-            asset=flow.asset,
-            amount=flow.amount,
-            source_type=flow.source_type,
-            source_index=flow.source_index,
-        )
-        for flow in all_asset_flows
-        if flow.to_address.lower() == address.lower()
-    ]
-
-    return outgoing_amounts, incoming_amounts
 
 
 ZERO_ADDRESS = "0x" + "00" * 20
@@ -1088,5 +1050,4 @@ def get_swap_from_decoded_logs(
     elif strategy == SwapStrategy.COW_SETTLEMENT:
         swaps += handle_cow_settlement(dlogs, logs_raw, traces)
 
-    swaps = [swap for swap in swaps if swap is not None]
     return swaps

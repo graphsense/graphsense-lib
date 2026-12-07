@@ -24,9 +24,6 @@ from graphsenselib.defi.swapping.models import ExternalSwap
 from graphsenselib.db.asynchronous.cassandra import Cassandra
 from graphsenselib.defi.models import Trace
 
-# todo What doesnt work yet:
-# Swaps that have a specified to address https://etherscan.io/tx/0x1f76090132cd8b58f7a4f8724141ca500ca65ed84d646aa200bb0dd6ec45503f
-
 logger = logging.getLogger(__name__)
 
 
