@@ -3,7 +3,11 @@ from eth_utils import keccak
 
 from graphsenselib.datatypes.abi import decode_logs_dict
 from graphsenselib.defi.models import Trace
-from graphsenselib.defi.swaps import get_swap_edges, get_swap_from_decoded_logs
+from graphsenselib.defi.swaps import (
+    get_swap_edges,
+    get_swap_from_decoded_logs,
+    get_unlisted_swap_venues,
+)
 from graphsenselib.utils.function_call_parser import (
     function_signatures,
     parse_function_call,
@@ -191,9 +195,14 @@ def function_call(name, types, values):
 
 
 def detect(logs_raw, traces, transaction_input=None):
+    """As _conversions_from_logs calls the detection."""
     dlogs, raw = zip(*decode_logs_dict(logs_raw))
     return get_swap_from_decoded_logs(
-        list(dlogs), list(raw), traces, transaction_input=transaction_input
+        list(dlogs),
+        list(raw),
+        traces,
+        transaction_input=transaction_input,
+        unlisted_swap_venues=get_unlisted_swap_venues(logs_raw),
     )
 
 
@@ -963,3 +972,34 @@ def test_a_uniswap_v1_exchange_is_never_the_guessed_swapper():
     ]
 
     assert detect(logs, traces) == []
+
+
+VAULT = "0x" + "ba" * 20
+
+
+def balancer_v2_swap(log_index, token_in, token_out):
+    """The Swap event of the Balancer v2 vault, which log_signatures does not
+    decode."""
+    return raw_log(
+        log_index,
+        VAULT,
+        "Swap(bytes32,address,address,uint256,uint256)",
+        topics=("0x" + "22" * 32, token_in, token_out),
+        types=("uint256", "uint256"),
+        values=(1000, 990),
+    )
+
+
+def test_a_swap_event_log_signatures_does_not_decode_marks_a_swap():
+    """The vault's Swap event is not decoded, but its topic is a known swap
+    event: the tx is detected as a swap from its transfers."""
+    logs = [
+        transfer(10, TOKEN_A, USER, VAULT, 1000),
+        transfer(11, TOKEN_B, VAULT, USER, 990),
+        balancer_v2_swap(12, TOKEN_A, TOKEN_B),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (USER, TOKEN_A, TOKEN_B)
+    assert get_unlisted_swap_venues(logs) == {VAULT}

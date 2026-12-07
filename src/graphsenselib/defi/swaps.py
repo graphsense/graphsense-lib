@@ -24,6 +24,7 @@ from graphsenselib.defi.swapping.models import (
     is_cow_trade,
 )
 from graphsenselib.defi.models import Trace
+from graphsenselib.defi.swapping.swap_events import UNLISTED_SWAP_EVENTS
 from graphsenselib.utils.function_call_parser import (
     function_signatures,
     parse_function_call,
@@ -611,10 +612,12 @@ def handle_general_swap(
     traces: List[Trace],
     visualize: bool = False,
     swapper: Optional[str] = None,
+    unlisted_swap_venues: frozenset = frozenset(),
 ) -> Optional[ExternalSwap]:
     """Handle general swap detection using graph analysis.
 
-    swapper: see get_swap_from_eulerian_path."""
+    swapper: see get_swap_from_eulerian_path. unlisted_swap_venues: see
+    get_swap_from_decoded_logs."""
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
@@ -640,7 +643,7 @@ def handle_general_swap(
         logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
         return None
     all_from_tos = [(flow.from_address, flow.to_address) for flow in all_asset_flows]
-    venues = frozenset(
+    venues = unlisted_swap_venues | frozenset(
         dlog["address"].lower() for dlog in dlogs if "swap" in dlog["log_def"]["tags"]
     )
 
@@ -826,6 +829,17 @@ def cow_order_swaps(
     return swaps
 
 
+def get_unlisted_swap_venues(logs_raw: List[Dict[str, Any]]) -> frozenset:
+    """The addresses that emit a swap event log_signatures does not decode
+    (UNLISTED_SWAP_EVENTS) among a tx's raw logs (rows of the log table)."""
+    return frozenset(
+        ensure_0x_prefix(bytes(log["address"]).hex()).lower()
+        for log in logs_raw
+        if log["topics"]
+        and ensure_0x_prefix(bytes(log["topics"][0]).hex()) in UNLISTED_SWAP_EVENTS
+    )
+
+
 def get_swap_from_decoded_logs(
     dlogs: List[Dict[str, Any]],
     logs_raw: List[Dict[str, Any]],
@@ -833,6 +847,7 @@ def get_swap_from_decoded_logs(
     visualize: bool = False,
     transaction_input: Optional[bytes] = None,
     cow_protocol: bool = True,
+    unlisted_swap_venues: frozenset = frozenset(),
 ) -> List[ExternalSwap]:
     """
     Main function to extract swap information from decoded logs.
@@ -840,6 +855,8 @@ def get_swap_from_decoded_logs(
     This function has been refactored to use modular components for better maintainability.
     cow_protocol: detect the orders of CoW Protocol settlements (see
     handle_cow_settlement); False ignores settlements.
+    unlisted_swap_venues: the emitters of swap events that log_signatures
+    does not decode (get_unlisted_swap_venues); a tx with one is a swap tx.
     """
     # Sort dlogs and raw logs
     dlogs_sorted, logs_raw_sorted = zip(
@@ -853,6 +870,8 @@ def get_swap_from_decoded_logs(
     strategy = get_swap_strategy_from_decoded_logs(
         dlogs, parsed_input, cow_protocol=cow_protocol
     )
+    if strategy == SwapStrategy.UNKNOWN and unlisted_swap_venues:
+        strategy = SwapStrategy.SWAP
 
     # if strategy == SwapStrategy.IGNORE:
     swaps = []
@@ -861,11 +880,15 @@ def get_swap_from_decoded_logs(
     #    swaps += [handle_order_record_swap(dlogs, logs_raw)]
     if strategy == SwapStrategy.SWAP:
         swapper = get_named_swapper(dlogs, parsed_input)
-        swap = handle_general_swap(dlogs, logs_raw, traces, visualize, swapper)
+        swap = handle_general_swap(
+            dlogs, logs_raw, traces, visualize, swapper, unlisted_swap_venues
+        )
         if swap is None and swapper is not None:
             # the address that the tx names did not swap in it: detect as for
             # a tx that names nobody
-            swap = handle_general_swap(dlogs, logs_raw, traces, visualize)
+            swap = handle_general_swap(
+                dlogs, logs_raw, traces, visualize, None, unlisted_swap_venues
+            )
         swaps += [swap]
     elif strategy == SwapStrategy.COW_SETTLEMENT:
         swaps += handle_cow_settlement(dlogs, logs_raw, traces)

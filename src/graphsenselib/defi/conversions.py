@@ -236,25 +236,20 @@ async def _conversions_from_logs(
     )
     conversions += bridge_result
 
-    from graphsenselib.defi.swaps import get_swap_from_decoded_logs
+    from graphsenselib.defi.swaps import (
+        get_swap_from_decoded_logs,
+        get_unlisted_swap_venues,
+    )
 
-    if tx.get("input"):
-        swap_results = get_swap_from_decoded_logs(
-            decoded_log_data,
-            tx_logs_raw_filtered,
-            tx_traces,
-            visualize,
-            transaction_input=tx["input"],
-            cow_protocol=cow_protocol_swaps,
-        )
-    else:
-        swap_results = get_swap_from_decoded_logs(
-            decoded_log_data,
-            tx_logs_raw_filtered,
-            tx_traces,
-            visualize,
-            cow_protocol=cow_protocol_swaps,
-        )
+    swap_results = get_swap_from_decoded_logs(
+        decoded_log_data,
+        tx_logs_raw_filtered,
+        tx_traces,
+        visualize,
+        transaction_input=tx["input"] if tx.get("input") else None,
+        cow_protocol=cow_protocol_swaps,
+        unlisted_swap_venues=get_unlisted_swap_venues(tx_logs_raw),
+    )
     conversions += swap_results
 
     if cow_protocol_swaps:

@@ -25,7 +25,7 @@ class TestGetConversionsFromDbGather:
 
     async def test_logs_and_traces_are_fetched_and_routed_without_swapping(self):
         tx = {"tx_hash": b"\x01\x02", "block_id": 5, "from_address": bytes(20)}
-        logs_sentinel = [{"marker": "logs"}]
+        logs_sentinel = [{"marker": "logs", "topics": []}]
         traces_raw_sentinel = [{"marker": "traces-raw"}]
         normalized_traces_sentinel = ["NORMALIZED_TRACES"]
 
@@ -90,6 +90,8 @@ class TestGetConversionsFromDbGather:
         assert received["swap_traces"] == normalized_traces_sentinel
         # CoW Protocol settlements are detected unless turned off
         assert received["swap_kwargs"]["cow_protocol"] is True
+        # no swap event outside log_signatures among the raw logs
+        assert received["swap_kwargs"]["unlisted_swap_venues"] == frozenset()
 
         assert result == conversions_mod.DetectedConversions()
 
