@@ -248,15 +248,49 @@ def get_asset_flows_of_address(
     return outgoing_amounts, incoming_amounts
 
 
-def sum_amounts(amounts: List[AmountInfo]) -> AmountInfo:
-    """Amounts of one asset as one amount: their sum, with the source of the
-    first."""
-    return AmountInfo(
-        asset=amounts[0].asset,
-        amount=sum(amount.amount for amount in amounts),
-        source_type=amounts[0].source_type,
-        source_index=amounts[0].source_index,
-    )
+# WETH on Ethereum. Wrapping or unwrapping ether is no swap: a swapper's
+# ether and WETH are netted as one asset.
+WRAPPED_ETHER = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+
+
+def asset_class(asset: str) -> str:
+    """The asset an amount of asset is netted as (ether for WETH)."""
+    asset = asset.lower()
+    return ETH_PLACEHOLDER_ADDRESS if asset == WRAPPED_ETHER else asset
+
+
+@dataclass
+class NetAmount:
+    """What an address gave or got of one asset over a tx: the net amount,
+    and the biggest of its flows, whose asset and source a swap reports."""
+
+    amount: int
+    biggest: AssetFlow
+
+
+def get_net_amounts(
+    address: str, all_asset_flows: List[AssetFlow]
+) -> Tuple[Dict[str, NetAmount], Dict[str, NetAmount]]:
+    """(given, got) of address per asset class: what it paid more than it got
+    back, and what it got more than it paid. Flows to itself do not count."""
+    address = address.lower()
+    net: Dict[str, int] = {}
+    biggest_out: Dict[str, AssetFlow] = {}
+    biggest_in: Dict[str, AssetFlow] = {}
+    for flow in all_asset_flows:
+        sender, receiver = flow.from_address.lower(), flow.to_address.lower()
+        if sender == receiver or address not in (sender, receiver):
+            continue
+        cls = asset_class(flow.asset)
+        biggest = biggest_out if sender == address else biggest_in
+        net[cls] = net.get(cls, 0) + (
+            flow.amount if receiver == address else -flow.amount
+        )
+        if cls not in biggest or flow.amount > biggest[cls].amount:
+            biggest[cls] = flow
+    given = {c: NetAmount(-n, biggest_out[c]) for c, n in net.items() if n < 0}
+    got = {c: NetAmount(n, biggest_in[c]) for c, n in net.items() if n > 0}
+    return given, got
 
 
 def create_payment_identifier(
@@ -311,62 +345,50 @@ def get_swap_from_eulerian_path(
             return None  # only ether moved, no token transfer to guess from
         # todo this might not be true if the first transfer is ETH
         sender = transfer_asset_flows[0].from_address
+        version += "sender-not-swapper"
+        # A guess: often a pool that pays out first. One with several
+        # transfers is a contract in the middle, not the swapper.
         outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
             sender, all_asset_flows
         )
-        version += "sender-not-swapper"
-    else:
-        # The swapper is known, not guessed from the first transfer. It can
-        # send one asset and get another in several transfers each, e.g. when
-        # an aggregator splits a sell over routes.
-        outgoing_assets = {amount.asset for amount in outgoing_amounts}
-        incoming_assets = {amount.asset for amount in incoming_amounts}
-        if (
-            len(outgoing_assets) == 1
-            and len(incoming_assets) == 1
-            and outgoing_assets != incoming_assets
-        ):
-            outgoing_amounts = [sum_amounts(outgoing_amounts)]
-            incoming_amounts = [sum_amounts(incoming_amounts)]
+        if len(outgoing_amounts) != 1 or len(incoming_amounts) != 1:
+            logger.warning(
+                f"Guessed swapper {sender} has several transfers, "
+                f"{logs_raw[0]['tx_hash'].hex()}"
+            )
+            return None
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
-    if not len(outgoing_amounts) == 1:
+    # What the swapper paid and got, net: refunds, fees and a sell split over
+    # several routes are several transfers of one asset.
+    given, got = get_net_amounts(sender, all_asset_flows)
+    if not len(given) == 1:
         logger.warning(
-            f"Expected exactly one outgoing amount, got {len(outgoing_amounts)}, {tx_hash}"
+            f"Expected exactly one outgoing amount, got {len(given)}, {tx_hash}"
         )
         return None
-    if not len(incoming_amounts) == 1:
+    if not len(got) == 1:
         logger.warning(
-            f"Expected exactly one incoming amount, got {len(incoming_amounts)}, {tx_hash}"
+            f"Expected exactly one incoming amount, got {len(got)}, {tx_hash}"
         )
         return None
-
-    fromAsset = outgoing_amounts[0].asset
-    fromAmount = outgoing_amounts[0].amount
-    from_source_type = outgoing_amounts[0].source_type
-    from_source_index = outgoing_amounts[0].source_index
-
-    toAsset = incoming_amounts[0].asset
-    toAmount = incoming_amounts[0].amount
-    to_source_type = incoming_amounts[0].source_type
-    to_source_index = incoming_amounts[0].source_index
-
-    tx_hash_hex = logs_raw[0]["tx_hash"].hex()
-    fromPayment = create_payment_identifier(
-        tx_hash_hex, from_source_type, from_source_index
-    )
-    toPayment = create_payment_identifier(tx_hash_hex, to_source_type, to_source_index)
+    [paid] = given.values()
+    [bought] = got.values()
 
     return ExternalSwap(
         fromAddress=sender,
         toAddress=sender,
-        fromAsset=normalize_asset(fromAsset),
-        toAsset=normalize_asset(toAsset),
-        fromAmount=fromAmount,  # type: ignore[arg-type]
-        toAmount=toAmount,  # type: ignore[arg-type]
-        fromPayment=fromPayment,
-        toPayment=toPayment,
+        fromAsset=normalize_asset(paid.biggest.asset),
+        toAsset=normalize_asset(bought.biggest.asset),
+        fromAmount=paid.amount,  # type: ignore[arg-type]
+        toAmount=bought.amount,  # type: ignore[arg-type]
+        fromPayment=create_payment_identifier(
+            tx_hash, paid.biggest.source_type, paid.biggest.source_index
+        ),
+        toPayment=create_payment_identifier(
+            tx_hash, bought.biggest.source_type, bought.biggest.source_index
+        ),
     )
 
 

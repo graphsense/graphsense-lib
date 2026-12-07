@@ -146,6 +146,7 @@ FEE_RECIPIENT = "0x" + "fe" * 20
 TOKEN_A = "0x" + "a0" * 20
 TOKEN_B = "0x" + "b0" * 20
 TOKEN_C = "0x" + "c0" * 20
+BRIDGE = "0x" + "b1" * 20
 
 
 def raw_log(log_index, address, signature, topics=(), types=(), values=()):
@@ -675,6 +676,80 @@ def test_ether_moved_only_between_contracts_is_no_swap():
         call(0, USER, ROUTER),
         call(1, ROUTER, POOL, value=5, trace_address="0"),
         call(2, POOL, ROUTER, value=3, trace_address="1"),
+    ]
+
+    assert detect(logs, traces) == []
+
+
+def test_ether_refunded_to_the_swapper_is_netted():
+    """The user sends ether to the router and gets the token; the router
+    sends back the ether it did not need. The swap is of the net ether."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, USER, 990),
+        uniswap_v2_swap(11, POOL, ROUTER, USER),
+    ]
+    traces = [
+        call(0, USER, ROUTER, value=1000),
+        call(1, ROUTER, POOL, value=900, trace_address="0"),
+        call(2, ROUTER, USER, value=100, trace_address="1"),
+    ]
+
+    [swap] = detect(logs, traces)
+
+    assert (swap.fromAsset, swap.fromAmount) == ("native", 900)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
+    assert swap.fromPayment.endswith("_I0")
+
+
+WETH = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+
+
+def weth_withdrawal(log_index, owner, value):
+    return raw_log(
+        log_index,
+        WETH,
+        "Withdrawal(address,uint256)",
+        topics=(owner,),
+        types=("uint256",),
+        values=(value,),
+    )
+
+
+def test_ether_and_weth_got_are_one_asset():
+    """The user sells a token and is paid partly in WETH and partly in ether,
+    which the router unwraps from WETH. Both are ether: one swap of the sum,
+    reported in the asset of the bigger payment."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, WETH, POOL, USER, 500),
+        transfer(12, WETH, POOL, ROUTER, 300),
+        weth_withdrawal(13, ROUTER, 300),
+        uniswap_v2_swap(14, POOL, ROUTER, USER),
+    ]
+    traces = [
+        call(0, USER, ROUTER),
+        call(1, WETH, ROUTER, value=300, trace_address="0"),
+        call(2, ROUTER, USER, value=300, trace_address="1"),
+    ]
+
+    [swap] = detect(logs, traces)
+
+    assert (swap.fromAsset, swap.fromAmount) == (TOKEN_A, 1000)
+    assert (swap.toAsset, swap.toAmount) == (WETH, 800)
+    assert swap.toPayment.endswith("_T11")
+
+
+def test_ether_paid_and_partly_refunded_is_no_swap():
+    """The user pays ether and gets some of it back, and nothing else: a
+    swap of ether for ether is no swap."""
+    logs = [
+        transfer(10, TOKEN_A, ROUTER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, BRIDGE, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, BRIDGE),
+    ]
+    traces = [
+        call(0, USER, ROUTER, value=1000),
+        call(1, ROUTER, USER, value=10, trace_address="0"),
     ]
 
     assert detect(logs, traces) == []
