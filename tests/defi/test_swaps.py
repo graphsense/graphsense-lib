@@ -1448,6 +1448,75 @@ def test_a_payer_that_passes_the_bought_token_on_swaps_to_its_receiver():
     assert (swap.toAddress, swap.toAsset, swap.toAmount) == (OWNER, TOKEN_B, 990)
 
 
+def test_a_wei_kept_of_a_passed_on_token_is_not_what_was_bought():
+    """The contract the sender calls sells a token at a pool and forwards
+    all but 1 wei of what it got to its bot (as in tx
+    0x4fd16ecacb47e57e611a2228eaedd876273397b1ae09efbe5e77f67788533edb).
+    Its net amounts are 1000 TOKEN_A for 1 wei of TOKEN_B; the swap is its
+    trade at the pool."""
+    logs = [
+        transfer(10, TOKEN_A, ROUTER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, ROUTER, 10**18),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+        transfer(13, TOKEN_B, ROUTER, BOT, 10**18 - 1),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (
+        ROUTER,
+        TOKEN_A,
+        1000,
+    )
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 10**18)
+
+
+def test_a_payer_that_keeps_a_fee_of_the_bought_token_swaps_to_its_receiver():
+    """The contract the sender calls pays a token into a route of two pools,
+    keeps 0.01 % of the bought token and forwards the rest (as in tx
+    0xc6fd61c1b1e2ca5d1a3477dd55b64ce81533133d02f4d2cf9c3e66621184c4f8). It
+    passed the bought token on: the swap goes to the receiver of the rest."""
+    logs = [
+        transfer(10, TOKEN_A, ROUTER, POOL, 1000),
+        transfer(11, TOKEN_C, POOL, POOL_2, 500),
+        uniswap_v2_swap(12, POOL, ROUTER, POOL_2),
+        transfer(13, TOKEN_B, POOL_2, ROUTER, 100_000),
+        uniswap_v2_swap(14, POOL_2, ROUTER, ROUTER),
+        transfer(15, TOKEN_B, ROUTER, OWNER, 99_990),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (
+        ROUTER,
+        TOKEN_A,
+        1000,
+    )
+    assert (swap.toAddress, swap.toAsset, swap.toAmount) == (OWNER, TOKEN_B, 99_990)
+
+
+def test_a_bot_short_of_a_rounding_error_of_a_token_paid_for_no_swap():
+    """A bot trades a token round two pools, gets back all but 1 wei of it
+    and sends its profit in ether to its owner, the sender of the tx (as in
+    tx 0xa14fcfd493624eea736e8d5360ad306873ea270dec16a684ddc5b08603dc6c3e).
+    The 1 wei it is short is no payment for the ether."""
+    logs = [
+        transfer(10, TOKEN_A, BOT, POOL, 10**18),
+        transfer(11, TOKEN_C, POOL, BOT, 500),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, TOKEN_C, BOT, POOL_2, 500),
+        transfer(14, TOKEN_A, POOL_2, BOT, 10**18 - 1),
+        uniswap_v2_swap(15, POOL_2, BOT, BOT),
+    ]
+    traces = [
+        call(0, FILLER_EOA, BOT),
+        call(1, POOL_2, BOT, 10**16, "0"),
+        call(2, BOT, FILLER_EOA, 10**16, "1"),
+    ]
+
+    assert detect(logs, traces) == []
+
+
 def test_of_two_receivers_of_as_much_the_first_is_the_receiver():
     logs = [
         transfer(10, TOKEN_A, USER, POOL, 1000),

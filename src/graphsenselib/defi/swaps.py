@@ -291,6 +291,10 @@ ZERO_ADDRESS = "0x" + "00" * 20
 # amounts to call it.
 DUST_WEI = 10**13
 
+# A net amount below 1/PASSED_ON_SHARE of what an address moved of an asset
+# is no amount it paid or bought (see NetAmount.passed_on).
+PASSED_ON_SHARE = 1000
+
 # WETH on Ethereum. Wrapping or unwrapping ether is no swap: a swapper's
 # ether and WETH are netted as one asset.
 WRAPPED_ETHER = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
@@ -305,10 +309,19 @@ def asset_class(asset: str) -> str:
 @dataclass
 class NetAmount:
     """What an address gave or got of one asset over a tx: the net amount,
-    and the biggest of its flows, whose asset and source a swap reports."""
+    the biggest of its flows, whose asset and source a swap reports, and
+    the sum of all its flows of that asset, in and out."""
 
     amount: int
     biggest: AssetFlow
+    moved: int
+
+    def passed_on(self) -> bool:
+        """The address kept or paid less than PASSED_ON_SHARE of what it
+        got or paid of the asset: it passed the asset on, e.g. a router
+        that keeps 1 wei of what it forwards, or a bot that buys a token
+        and sells all but a rounding error of it."""
+        return self.amount * PASSED_ON_SHARE < self.moved / 2
 
 
 class TxFlows:
@@ -338,6 +351,7 @@ def get_net_amounts(
     back, and what it got more than it paid. Flows to itself do not count."""
     address = address.lower()
     net: Dict[str, int] = {}
+    moved: Dict[str, int] = {}
     biggest_out: Dict[str, AssetFlow] = {}
     biggest_in: Dict[str, AssetFlow] = {}
     for flow in all_asset_flows:
@@ -349,10 +363,13 @@ def get_net_amounts(
         net[cls] = net.get(cls, 0) + (
             flow.amount if receiver == address else -flow.amount
         )
+        moved[cls] = moved.get(cls, 0) + flow.amount
         if cls not in biggest or flow.amount > biggest[cls].amount:
             biggest[cls] = flow
-    given = {c: NetAmount(-n, biggest_out[c]) for c, n in net.items() if n < 0}
-    got = {c: NetAmount(n, biggest_in[c]) for c, n in net.items() if n > 0}
+    given = {
+        c: NetAmount(-n, biggest_out[c], moved[c]) for c, n in net.items() if n < 0
+    }
+    got = {c: NetAmount(n, biggest_in[c], moved[c]) for c, n in net.items() if n > 0}
     return given, got
 
 
@@ -398,12 +415,15 @@ def get_swap_amounts(
     address: str, tx_flows: TxFlows, venues: frozenset
 ) -> Optional[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
     """((asset class, amount) paid, (asset class, amount) bought) if address
-    paid one asset and got another, net (see get_trade_amounts); else None."""
+    paid one asset and got another, net (see get_trade_amounts), and passed
+    neither on (NetAmount.passed_on); else None."""
     given, got = get_trade_amounts(address, tx_flows, venues)
     if len(given) != 1 or len(got) != 1:
         return None
     [paid] = given.items()
     [bought] = got.items()
+    if paid[1].passed_on() or bought[1].passed_on():
+        return None
     return paid, bought
 
 
@@ -418,7 +438,8 @@ def get_split_swap(
     another address than the payer's (swap and send, swap and bridge).
 
     The payer is the first of payers that only paid, one asset (see
-    get_trade_amounts), no side payment and no dust of ether (DUST_WEI).
+    get_trade_amounts), no side payment, no dust of ether (DUST_WEI) and not
+    an amount it passed on (NetAmount.passed_on); what it got it passed on.
 
     The receiver only got, an asset the payer did not pay that one of
     swap_venues paid out in the tx (not one a token contract made up, e.g.
@@ -434,10 +455,13 @@ def get_split_swap(
         if address is None or address.lower() in not_swappers:
             continue
         given, got = get_trade_amounts(address, tx_flows, venues)
-        if len(given) == 1 and not got:
+        kept = [amount for amount in got.values() if not amount.passed_on()]
+        if len(given) == 1 and not kept:
             [paid] = given.items()
             if paid[0] == ETH_PLACEHOLDER_ADDRESS and paid[1].amount < DUST_WEI:
                 continue  # e.g. the 1 wei a bot's sender pays the bot
+            if paid[1].passed_on():
+                continue  # e.g. a bot left with a rounding error of a token
             if paid[0] not in get_traded_assets(address, tx_flows, venues):
                 continue  # only a side payment, e.g. a bribe to the builder
             payer = address.lower()
