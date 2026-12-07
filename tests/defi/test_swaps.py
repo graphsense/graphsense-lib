@@ -902,3 +902,18 @@ def test_a_pool_is_never_the_guessed_swapper():
     assert swap.fromAddress == OWNER
     assert (swap.fromAsset, swap.fromAmount) == (TOKEN_A, 1000)
     assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
+
+
+def test_a_swap_next_to_an_unrelated_transfer_is_found():
+    """The tx also moves a token between two other addresses, so its flows
+    fall apart into two groups. The swap of the sender is still found."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, USER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        transfer(13, TOKEN_C, RELAYER, FEE_RECIPIENT, 7),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (USER, TOKEN_A, TOKEN_B)

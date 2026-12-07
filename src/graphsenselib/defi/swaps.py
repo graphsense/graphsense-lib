@@ -645,12 +645,10 @@ def handle_general_swap(
     )
 
     # Build graph
+    # The graph can fall apart: a tx can also move assets that have nothing
+    # to do with the swap (a fee, a tip, a second user's transfer).
     G = nx.DiGraph()
     G.add_edges_from(all_from_tos)
-    if not nx.is_weakly_connected(G):
-        logger.warning(f"Graph is not weakly connected, stop swap detection, {tx_hash}")
-        return None
-    # assert nx.is_weakly_connected(G), "Graph is not weakly connected"
 
     if visualize:
         tx_sender = None
