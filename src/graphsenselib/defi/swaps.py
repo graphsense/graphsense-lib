@@ -147,6 +147,19 @@ def extract_asset_flows(
             "Decoded logs and raw logs length mismatch; using shortest length for flow extraction"
         )
     logs_by_dlog_index = {i: logs_raw[i] for i in range(min(len(dlogs), len(logs_raw)))}
+    # A wrapped coin (WETH) logs Deposit when it gets an amount of the native
+    # coin and Withdrawal when it pays one out. Other contracts log events
+    # of the same signatures (e.g. a staking contract): they wrap nothing.
+    paid_in = {
+        (trace.to_address.lower(), trace.value)
+        for trace in traces
+        if trace.is_call and trace.value and trace.to_address is not None
+    }
+    paid_out = {
+        (trace.from_address.lower(), trace.value)
+        for trace in traces
+        if trace.is_call and trace.value
+    }
 
     # Extract transfers
     transfer_asset_flows = [
@@ -177,6 +190,8 @@ def extract_asset_flows(
             continue
         if dlog_index not in logs_by_dlog_index:
             continue
+        if (dlog["address"].lower(), amount) not in paid_out:
+            continue
         withdrawal_asset_flows.append(
             AssetFlow(
                 from_address=from_address,
@@ -206,6 +221,8 @@ def extract_asset_flows(
         if to_address is None or amount is None:
             continue
         if dlog_index not in logs_by_dlog_index:
+            continue
+        if (dlog["address"].lower(), amount) not in paid_in:
             continue
         deposit_asset_flows.append(
             AssetFlow(

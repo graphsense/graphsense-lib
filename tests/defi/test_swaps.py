@@ -5,6 +5,7 @@ from eth_utils import keccak
 from graphsenselib.datatypes.abi import decode_logs_dict
 from graphsenselib.defi.models import Trace
 from graphsenselib.defi.swaps import (
+    extract_asset_flows,
     get_other_venues,
     get_swap_edges,
     get_swap_from_decoded_logs,
@@ -806,6 +807,59 @@ def weth_withdrawal(log_index, owner, value):
         types=("uint256",),
         values=(value,),
     )
+
+
+def weth_deposit(log_index, owner, value, emitter=WETH):
+    return raw_log(
+        log_index,
+        emitter,
+        "Deposit(address,uint256)",
+        topics=(owner,),
+        types=("uint256",),
+        values=(value,),
+    )
+
+
+STAKING = "0x" + "57" * 20
+
+
+@pytest.mark.parametrize(
+    "emitter, traces, wraps",
+    [
+        (WETH, [call(0, USER, WETH, 500)], True),
+        # a staking contract logs Deposit for a token it stakes for the
+        # user (as in tx
+        # 0x9f705e369ea1fe3f28e2f0afcc096e6d8529fd2d81177ee56a5959225078b60f)
+        (STAKING, [call(0, USER, ROUTER)], False),
+    ],
+    ids=["weth", "staking"],
+)
+def test_a_deposit_wraps_the_ether_paid_in(emitter, traces, wraps):
+    logs = [weth_deposit(10, USER, 500, emitter)]
+    dlogs, raw = zip(*decode_logs_dict(logs))
+
+    _, _, deposits, _ = extract_asset_flows(list(dlogs), list(raw), traces)
+
+    assert [(d.from_address, d.to_address, d.amount) for d in deposits] == (
+        [(emitter, USER, 500)] if wraps else []
+    )
+
+
+@pytest.mark.parametrize(
+    "traces, wraps",
+    [
+        ([call(0, USER, ROUTER), call(1, WETH, USER, 500, "0")], True),
+        ([call(0, USER, ROUTER)], False),
+    ],
+    ids=["ether paid out", "none paid out"],
+)
+def test_a_withdrawal_unwraps_the_ether_paid_out(traces, wraps):
+    logs = [weth_withdrawal(10, USER, 500)]
+    dlogs, raw = zip(*decode_logs_dict(logs))
+
+    _, withdrawals, _, _ = extract_asset_flows(list(dlogs), list(raw), traces)
+
+    assert len(withdrawals) == (1 if wraps else 0)
 
 
 def test_ether_and_weth_got_are_one_asset():
