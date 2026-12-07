@@ -117,6 +117,16 @@ class AmountInfo:
     source_index: int
 
 
+def is_token_transfer(dlog: Dict[str, Any]) -> bool:
+    """A Transfer of an amount of a fungible token. The Transfer of an NFT
+    (ERC721) has the same signature, but its third field is indexed and is
+    the id of the NFT, not an amount."""
+    return dlog["name"] == "Transfer" and not any(
+        field["name"] == "value" and field.get("indexed")
+        for field in dlog["log_def"].get("inputs", ())
+    )
+
+
 def extract_asset_flows(
     dlogs: List[Dict[str, Any]],
     logs_raw: List[Dict[str, Any]],
@@ -131,7 +141,7 @@ def extract_asset_flows(
     logs_by_dlog_index = {i: logs_raw[i] for i in range(min(len(dlogs), len(logs_raw)))}
 
     # Extract transfers
-    transfers = [dlog for dlog in dlogs if dlog["name"] == "Transfer"]
+    transfers = [dlog for dlog in dlogs if is_token_transfer(dlog)]
     transfer_asset_flows = [
         AssetFlow(
             from_address=dlog["parameters"]["from"],

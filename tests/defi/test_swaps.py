@@ -147,6 +147,7 @@ TOKEN_A = "0x" + "a0" * 20
 TOKEN_B = "0x" + "b0" * 20
 TOKEN_C = "0x" + "c0" * 20
 BRIDGE = "0x" + "b1" * 20
+ZERO = "0x" + "00" * 20
 
 
 def raw_log(log_index, address, signature, topics=(), types=(), values=()):
@@ -830,3 +831,29 @@ def test_a_swap_with_a_payment_from_outside_into_the_pool_is_found():
 
     assert swap.fromAddress == USER
     assert (swap.fromAsset, swap.toAsset) == (TOKEN_A, TOKEN_B)
+
+
+def nft_transfer(log_index, token, sender, receiver, token_id):
+    """An ERC721 Transfer: the same signature as an ERC20 one, with the id
+    of the NFT as an indexed third field."""
+    return raw_log(
+        log_index,
+        token,
+        "Transfer(address,address,uint256)",
+        topics=(sender, receiver, "0x" + token_id.to_bytes(32, "big").hex()),
+    )
+
+
+def test_the_nft_transfer_of_a_hybrid_token_is_no_amount():
+    """Some tokens (ERC404) emit an NFT Transfer next to the token Transfer.
+    The id of the NFT is no amount of the token: the swap is of the tokens."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, USER, 990),
+        nft_transfer(12, TOKEN_B, ZERO, USER, 2**255 + 7),
+        uniswap_v2_swap(13, POOL, ROUTER, USER),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
