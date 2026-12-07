@@ -347,7 +347,9 @@ def get_trade_amounts(
     A side payment is no paid asset: one that went only to addresses that
     pay nothing in the tx and are no venue (venues: see
     get_swaps_from_flows), e.g. a tip to the block builder in ether
-    next to a swap of tokens. Only one paid asset is kept that way."""
+    next to a swap of tokens. Only one paid asset is kept that way. An
+    asset burned (sent to the zero address) is no side payment: its token
+    contract destroys it, e.g. as a loan is repaid next to a swap."""
     address = address.lower()
     given, got = get_net_amounts(address, tx_flows.of(address))
     if len(given) > 1:
@@ -358,6 +360,7 @@ def get_trade_amounts(
             and (
                 flow.to_address.lower() in tx_flows.payers
                 or flow.to_address.lower() in venues
+                or flow.to_address.lower() == ZERO_ADDRESS
             )
         }
         side_payments = {cls for cls in given if cls not in paid_to_counterparties}

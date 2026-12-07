@@ -1108,6 +1108,35 @@ def test_a_payment_to_a_venue_is_no_side_payment():
     assert detect(logs, [call(0, USER, ROUTER)]) == []
 
 
+DEBT_TOKEN = "0x" + "de" * 20
+A_TOKEN_A = "0x" + "a7" * 20
+A_TOKEN_B = "0x" + "b7" * 20
+
+
+def test_a_burned_asset_is_no_side_payment():
+    """A bot sells collateral at a pool, repays its loan with part of what it
+    got (its debt token is burned) and withdraws more collateral (its aToken
+    is burned), as in the tx
+    0xcf8bb0852f4ea94c3cd09c9ed8548d7c5ab8b8d8a41953605b6a84376b6bc874. The
+    burns went to the zero address, which pays nothing, but they are no side
+    payments: the swap is the trade at the pool, not the bot's net amounts
+    (100 TOKEN_A for 100 TOKEN_B)."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, BOT, 500),
+        transfer(11, TOKEN_A, BOT, POOL, 1000),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, DEBT_TOKEN, BOT, ZERO, 400),
+        transfer(14, TOKEN_B, BOT, A_TOKEN_B, 400),
+        transfer(15, A_TOKEN_A, BOT, ZERO, 900),
+        transfer(16, TOKEN_A, A_TOKEN_A, BOT, 900),
+    ]
+
+    [swap] = detect(logs, [call(0, FILLER_EOA, BOT)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (BOT, TOKEN_A, 1000)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 500)
+
+
 def test_a_sender_that_only_pays_a_bot_is_not_the_swapper():
     """The sender pays the bot it calls a dust amount of ether, and a contract
     of the bot swaps: that contract is the swapper."""
