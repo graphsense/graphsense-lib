@@ -1039,6 +1039,62 @@ def test_a_pool_is_never_the_guessed_swapper():
     assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
 
 
+def test_a_token_contract_is_never_the_guessed_swapper():
+    """The user only transfers a tax token; its contract takes the tax and
+    sells the tax it holds at a pool. The token contract paid one token and
+    got another, but it makes the asset it pays: it is never the swapper."""
+    logs = [
+        transfer(10, TOKEN_A, USER, TOKEN_A, 100),
+        transfer(11, TOKEN_A, USER, OWNER, 900),
+        transfer(12, TOKEN_A, TOKEN_A, POOL, 5000),
+        transfer(13, TOKEN_B, POOL, TOKEN_A, 50),
+        uniswap_v2_swap(14, POOL, TOKEN_A, TOKEN_A),
+    ]
+
+    swaps = detect(logs, [call(0, USER, TOKEN_A)])
+
+    assert TOKEN_A not in {swap.fromAddress for swap in swaps}
+
+
+def test_the_zero_address_is_never_the_guessed_swapper():
+    """A reflection token mints a reward to the buyer, and the pool burns a
+    fee of the bought token (as in tx
+    0xe905a9e4d48148d823de2e5fa174fbd8a611e2514fed5682261e3505df6a1281). Seen
+    from its transfers, the zero address paid the reward token for the
+    burned one, and its transfer is the first one: it is never the swapper."""
+    logs = [
+        transfer(10, TOKEN_C, ZERO, USER, 50),
+        transfer(11, TOKEN_A, USER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, ZERO, 10),
+        transfer(13, TOKEN_B, POOL, USER, 980),
+        uniswap_v2_swap(14, POOL, ROUTER, USER),
+    ]
+
+    swaps = detect(logs, [call(0, RELAYER, ROUTER)])
+
+    assert ZERO not in {swap.fromAddress for swap in swaps}
+
+
+def test_the_called_contract_is_the_swapper_before_a_maker_that_pays_first():
+    """A relayer calls the user's smart wallet, which trades with a market
+    maker that pays first. Both paid one token for another; the wallet the
+    tx calls is the swapper, not its counterparty."""
+    wallet = "0x" + "3b" * 20
+    logs = [
+        transfer(10, TOKEN_B, MAKER, wallet, 990),
+        transfer(11, TOKEN_A, wallet, MAKER, 1000),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+    ]
+
+    [swap] = detect(logs, [call(0, RELAYER, wallet)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (
+        wallet,
+        TOKEN_A,
+        1000,
+    )
+
+
 def test_a_swap_next_to_an_unrelated_transfer_is_found():
     """The tx also moves a token between two other addresses, so its flows
     fall apart into two groups. The swap of the sender is still found."""
@@ -1413,20 +1469,22 @@ def test_the_gas_refund_of_an_entry_point_pays_for_no_swap():
     assert detect(logs, traces) == []
 
 
-def test_the_builder_tip_of_a_payer_is_not_what_it_bought():
+@pytest.mark.parametrize("bought", [TOKEN_B, WETH])
+def test_the_builder_tip_of_a_payer_is_not_what_it_bought(bought):
     """The user pays a token for another sent to a second address, and tips
-    the block builder more wei than the token amount: the builder is not the
-    receiver, the tip went straight from the user."""
+    the block builder more wei than the bought amount: the builder is not the
+    receiver, the tip went straight from the user. That holds also when the
+    bought token is WETH, netted as ether like the tip."""
     logs = [
         transfer(10, TOKEN_A, USER, POOL, 1000),
-        transfer(11, TOKEN_B, POOL, OWNER, 990),
+        transfer(11, bought, POOL, OWNER, 990),
         uniswap_v2_swap(12, POOL, ROUTER, OWNER),
     ]
     traces = [call(0, USER, ROUTER), call(1, USER, BUILDER, 10**15, trace_address="0")]
 
     [swap] = detect(logs, traces)
 
-    assert (swap.toAddress, swap.toAsset) == (OWNER, TOKEN_B)
+    assert (swap.toAddress, swap.toAsset) == (OWNER, bought)
 
 
 def test_a_payer_that_passes_the_bought_token_on_swaps_to_its_receiver():
@@ -1515,6 +1573,24 @@ def test_a_bot_short_of_a_rounding_error_of_a_token_paid_for_no_swap():
     ]
 
     assert detect(logs, traces) == []
+
+
+def test_of_receivers_of_the_bought_token_the_one_that_got_most_is_the_receiver():
+    """The router pays a fee of the bought token before it pays the rest to
+    the user's second address (as in tx
+    0xfffcc2ba410234675b08276a056c69332760934aab6b1bb799913e1c721905be): the
+    receiver of the rest got the swap, not the fee recipient."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, ROUTER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+        transfer(13, TOKEN_B, ROUTER, FEE_RECIPIENT, 10),
+        transfer(14, TOKEN_B, ROUTER, OWNER, 980),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.toAddress, swap.toAsset, swap.toAmount) == (OWNER, TOKEN_B, 980)
 
 
 def test_of_two_receivers_of_as_much_the_first_is_the_receiver():
@@ -1606,6 +1682,37 @@ def test_receivers_of_different_assets_make_no_swap():
     ]
 
     assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_a_token_paid_on_as_it_was_paid_is_no_swap():
+    """The user pays a fee and a token to a contract that emits a swap event
+    and forwards the token to another address (as in tx
+    0x5d0e068afb592c3c01c5fdd33a54e6077b46d9a171f112fd9e5dde01abd028a0).
+    That address got the asset the user paid: nothing was bought."""
+    logs = [
+        transfer(10, TOKEN_A, USER, FEE_RECIPIENT, 10),
+        transfer(11, TOKEN_A, USER, ROUTER, 990),
+        transfer(12, TOKEN_A, ROUTER, OWNER, 990),
+        uniswap_v2_swap(13, ROUTER, ROUTER, OWNER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_the_zero_address_is_never_the_receiver():
+    """The router burns the bought token, e.g. to bridge it (as in tx
+    0x1f3df5afd37de8c3362f2704e5114f46a6cbd781a3cce54b49047bc84640f8f2): the
+    zero address only got it, but a burn is not where the swap went."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, ROUTER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, ROUTER),
+        transfer(13, TOKEN_B, ROUTER, ZERO, 990),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert ZERO not in {swap.toAddress for swap in swaps}
 
 
 def test_a_bot_that_buys_several_tokens_swaps_at_each_pool():
