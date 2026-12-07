@@ -146,7 +146,6 @@ def extract_asset_flows(
     logs_by_dlog_index = {i: logs_raw[i] for i in range(min(len(dlogs), len(logs_raw)))}
 
     # Extract transfers
-    transfers = [dlog for dlog in dlogs if is_token_transfer(dlog)]
     transfer_asset_flows = [
         AssetFlow(
             from_address=dlog["parameters"]["from"],
@@ -154,17 +153,18 @@ def extract_asset_flows(
             asset=dlog["address"].lower(),
             amount=dlog["parameters"]["value"],
             source_type="erc20",
-            source_index=logs_by_dlog_index[
-                next(i for i, d in enumerate(dlogs) if d == dlog)
-            ]["log_index"],
+            source_index=logs_by_dlog_index[i]["log_index"],
         )
-        for i, dlog in enumerate(transfers)
+        for i, dlog in enumerate(dlogs)
+        if is_token_transfer(dlog)
     ]
 
     # Extract withdrawals
-    withdrawals = [dlog for dlog in dlogs if dlog["name"] == "Withdrawal"]
+    withdrawals = [
+        (i, dlog) for i, dlog in enumerate(dlogs) if dlog["name"] == "Withdrawal"
+    ]
     withdrawal_asset_flows: List[AssetFlow] = []
-    for dlog in withdrawals:  # WETH to WETH contract
+    for dlog_index, dlog in withdrawals:  # WETH to WETH contract
         params = dlog.get("parameters", {})
         from_address = params.get("src") or params.get("from")
         amount = params.get("value")
@@ -172,8 +172,7 @@ def extract_asset_flows(
             amount = params.get("wad")
         if from_address is None or amount is None:
             continue
-        dlog_index = next((i for i, d in enumerate(dlogs) if d == dlog), None)
-        if dlog_index is None or dlog_index not in logs_by_dlog_index:
+        if dlog_index not in logs_by_dlog_index:
             continue
         withdrawal_asset_flows.append(
             AssetFlow(
@@ -187,9 +186,9 @@ def extract_asset_flows(
         )
 
     # Extract deposits
-    deposits = [dlog for dlog in dlogs if dlog["name"] == "Deposit"]
+    deposits = [(i, dlog) for i, dlog in enumerate(dlogs) if dlog["name"] == "Deposit"]
     deposit_asset_flows: List[AssetFlow] = []
-    for dlog in deposits:
+    for dlog_index, dlog in deposits:
         params = dlog.get("parameters", {})
         to_address = (
             params.get("dst")
@@ -203,8 +202,7 @@ def extract_asset_flows(
         # Ignore unrelated Deposit events with different schemas.
         if to_address is None or amount is None:
             continue
-        dlog_index = next((i for i, d in enumerate(dlogs) if d == dlog), None)
-        if dlog_index is None or dlog_index not in logs_by_dlog_index:
+        if dlog_index not in logs_by_dlog_index:
             continue
         deposit_asset_flows.append(
             AssetFlow(
@@ -293,6 +291,26 @@ class NetAmount:
     biggest: AssetFlow
 
 
+class TxFlows:
+    """The asset flows of a tx, by the addresses they move between, so that
+    looking at one address does not walk all flows of the tx."""
+
+    def __init__(self, flows: List[AssetFlow]):
+        self.flows = flows
+        self.by_address: Dict[str, List[AssetFlow]] = {}
+        for flow in flows:
+            sender, receiver = flow.from_address.lower(), flow.to_address.lower()
+            self.by_address.setdefault(sender, []).append(flow)
+            if receiver != sender:
+                self.by_address.setdefault(receiver, []).append(flow)
+        # the addresses that pay anything in the tx
+        self.payers = frozenset(flow.from_address.lower() for flow in flows)
+
+    def of(self, address: str) -> List[AssetFlow]:
+        """The flows from or to address, in their order."""
+        return self.by_address.get(address.lower(), [])
+
+
 def get_net_amounts(
     address: str, all_asset_flows: List[AssetFlow]
 ) -> Tuple[Dict[str, NetAmount], Dict[str, NetAmount]]:
@@ -319,7 +337,7 @@ def get_net_amounts(
 
 
 def get_trade_amounts(
-    address: str, all_asset_flows: List[AssetFlow], venues: frozenset
+    address: str, tx_flows: TxFlows, venues: frozenset
 ) -> Tuple[Dict[str, NetAmount], Dict[str, NetAmount]]:
     """(given, got) of address as get_net_amounts, without side payments.
 
@@ -328,15 +346,14 @@ def get_trade_amounts(
     get_swaps_from_flows), e.g. a tip to the block builder in ether
     next to a swap of tokens. Only one paid asset is kept that way."""
     address = address.lower()
-    given, got = get_net_amounts(address, all_asset_flows)
+    given, got = get_net_amounts(address, tx_flows.of(address))
     if len(given) > 1:
-        payers = {flow.from_address.lower() for flow in all_asset_flows}
         side_payments = {
             cls
             for cls in given
             if all(
-                flow.to_address.lower() not in payers | venues
-                for flow in all_asset_flows
+                flow.to_address.lower() not in tx_flows.payers | venues
+                for flow in tx_flows.of(address)
                 if flow.from_address.lower() == address
                 and asset_class(flow.asset) == cls
             )
@@ -347,11 +364,11 @@ def get_trade_amounts(
 
 
 def get_swap_amounts(
-    address: str, all_asset_flows: List[AssetFlow], venues: frozenset
+    address: str, tx_flows: TxFlows, venues: frozenset
 ) -> Optional[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
     """((asset class, amount) paid, (asset class, amount) bought) if address
     paid one asset and got another, net (see get_trade_amounts); else None."""
-    given, got = get_trade_amounts(address, all_asset_flows, venues)
+    given, got = get_trade_amounts(address, tx_flows, venues)
     if len(given) != 1 or len(got) != 1:
         return None
     [paid] = given.items()
@@ -361,7 +378,7 @@ def get_swap_amounts(
 
 def get_split_swap(
     payers: List[Optional[str]],
-    all_asset_flows: List[AssetFlow],
+    tx_flows: TxFlows,
     venues: frozenset,
     not_swappers: frozenset,
 ) -> Optional[Tuple[str, str, Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
@@ -380,7 +397,7 @@ def get_split_swap(
     for address in payers:
         if address is None or address.lower() in not_swappers:
             continue
-        given, got = get_trade_amounts(address, all_asset_flows, venues)
+        given, got = get_trade_amounts(address, tx_flows, venues)
         if len(given) == 1 and not got:
             [paid] = given.items()
             if paid[0] == ETH_PLACEHOLDER_ADDRESS and paid[1].amount < DUST_WEI:
@@ -391,19 +408,19 @@ def get_split_swap(
         return None
     paid_by_payer = {
         (flow.to_address.lower(), asset_class(flow.asset))
-        for flow in all_asset_flows
+        for flow in tx_flows.of(payer)
         if flow.from_address.lower() == payer
     }
     paid_out_by_venues = {
         asset_class(flow.asset)
-        for flow in all_asset_flows
+        for flow in tx_flows.flows
         if flow.from_address.lower() in venues
     }
     receipts = []
-    for address in dict.fromkeys(flow.to_address.lower() for flow in all_asset_flows):
+    for address in dict.fromkeys(flow.to_address.lower() for flow in tx_flows.flows):
         if address == payer or address in not_swappers:
             continue
-        given, got = get_net_amounts(address, all_asset_flows)
+        given, got = get_net_amounts(address, tx_flows.of(address))
         if given:
             continue
         receipts += [
@@ -417,11 +434,6 @@ def get_split_swap(
         return None  # nothing bought, or amounts of assets that do not compare
     _, receiver, bought = max(receipts, key=lambda receipt: receipt[0])
     return payer, receiver, paid, bought
-
-
-def swapped(address: str, all_asset_flows: List[AssetFlow], venues: frozenset) -> bool:
-    """Whether address paid one asset and got another, net (get_swap_amounts)."""
-    return get_swap_amounts(address, all_asset_flows, venues) is not None
 
 
 def create_payment_identifier(
@@ -447,29 +459,20 @@ def create_payment_identifier(
 
 
 def get_legs(
-    address: str, all_asset_flows: List[AssetFlow]
+    address: str, tx_flows: TxFlows
 ) -> List[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
     """(paid, bought) of each counterparty of address (in the order of the
     flows) that address paid one asset and got another from, net: the swaps
     of a bot that buys several tokens at several pools."""
     address = address.lower()
-    counterparties = dict.fromkeys(
-        flow.to_address.lower()
-        if flow.from_address.lower() == address
-        else flow.from_address.lower()
-        for flow in all_asset_flows
-        if address in (flow.from_address.lower(), flow.to_address.lower())
-    )
+    with_counterparty: Dict[str, List[AssetFlow]] = {}
+    for flow in tx_flows.of(address):
+        sender, receiver = flow.from_address.lower(), flow.to_address.lower()
+        counterparty = receiver if sender == address else sender
+        with_counterparty.setdefault(counterparty, []).append(flow)
     legs = []
-    for counterparty in counterparties:
-        given, got = get_net_amounts(
-            address,
-            [
-                flow
-                for flow in all_asset_flows
-                if counterparty in (flow.from_address.lower(), flow.to_address.lower())
-            ],
-        )
+    for flows in with_counterparty.values():
+        given, got = get_net_amounts(address, flows)
         if len(given) == 1 and len(got) == 1:
             [paid] = given.items()
             [bought] = got.items()
@@ -488,7 +491,7 @@ def get_swaps_from_flows(
     """The swaps in a tx whose asset flows are all_asset_flows.
 
     swapper: the address that swaps, when the tx names it (get_named_swapper).
-    Otherwise it is the first that swapped (see swapped) of the sender of the
+    Otherwise it is the first that swapped (see get_swap_amounts) of the sender of the
     tx, the contract it called (a smart wallet or a trading contract that
     swaps for itself) and the senders of the flows, in this order. One that
     paid and got several assets swaps at each counterparty it paid one asset
@@ -507,11 +510,12 @@ def get_swaps_from_flows(
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
     not_swappers = venues | {flow.asset for flow in all_asset_flows} | {ZERO_ADDRESS}
+    tx_flows = TxFlows(all_asset_flows)
     trades = []  # (swapper, receiver, paid, bought)
     if swapper is not None:
         # What the swapper paid and got, net: refunds, fees and a sell split
         # over several routes are several transfers of one asset.
-        amounts = get_swap_amounts(swapper, all_asset_flows, venues)
+        amounts = get_swap_amounts(swapper, tx_flows, venues)
         if amounts is None:
             logger.warning(f"{swapper} did not pay one asset for another, {tx_hash}")
             return []
@@ -523,19 +527,19 @@ def get_swaps_from_flows(
         for address in dict.fromkeys(a.lower() for a in candidates if a is not None):
             if address in not_swappers:
                 continue
-            amounts = get_swap_amounts(address, all_asset_flows, venues)
+            amounts = get_swap_amounts(address, tx_flows, venues)
             if amounts is not None:
                 trades = [(address, address, *amounts)]
                 break
-            given, got = get_trade_amounts(address, all_asset_flows, venues)
-            legs = get_legs(address, all_asset_flows) if given and got else []
+            given, got = get_trade_amounts(address, tx_flows, venues)
+            legs = get_legs(address, tx_flows) if given and got else []
             if legs:
                 trades = [(address, address, *leg) for leg in legs]
                 break
         if not trades:
             split = get_split_swap(
                 [trace0.from_address, trace0.to_address],
-                all_asset_flows,
+                tx_flows,
                 venues,
                 not_swappers,
             )
