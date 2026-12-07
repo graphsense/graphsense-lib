@@ -813,3 +813,20 @@ def test_a_contract_that_fills_an_order_is_not_the_swapper():
     assert swap.fromAddress == OWNER
     assert (swap.fromAsset, swap.fromAmount) == (TOKEN_A, 1000)
     assert (swap.toAsset, swap.toAmount) == (WETH, 500)
+
+
+def test_a_swap_with_a_payment_from_outside_into_the_pool_is_found():
+    """The user swaps at a pool that also gets a payment from an address that
+    gets nothing back. Such a dangling payer marked txs of MEV bots and made
+    the detection give up, even though the sender of the tx swapped."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, USER, 990),
+        uniswap_v2_swap(12, POOL, ROUTER, USER),
+        transfer(13, TOKEN_B, FEE_RECIPIENT, POOL, 5),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert swap.fromAddress == USER
+    assert (swap.fromAsset, swap.toAsset) == (TOKEN_A, TOKEN_B)

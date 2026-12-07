@@ -647,38 +647,6 @@ def handle_general_swap(
             swapper=swapper,
         )
 
-    # Second filter attempt: Remove edges where the target node has no incoming edges
-    nodes = G.nodes
-    missing_incoming = set()
-    for node in nodes:
-        if G.out_degree(node) == 1:
-            if G.in_degree(node) == 0:
-                missing_incoming.add(node)
-
-    all_asset_flows_filtered = [
-        flow
-        for flow in all_asset_flows
-        if flow.from_address.lower() not in missing_incoming
-        and flow.to_address.lower() not in missing_incoming
-    ]
-    all_from_tos_filtered = [
-        (flow.from_address, flow.to_address) for flow in all_asset_flows_filtered
-    ]
-    G_filtered = nx.DiGraph()
-    G_filtered.add_edges_from(all_from_tos_filtered)
-
-    # Check if filtered graph is eulerian
-    if G_filtered.number_of_nodes() and nx.is_eulerian(G_filtered):
-        # a resolver that fills a 1inch order sends such a tx for its maker
-        swapper = swapper or get_order_maker(dlogs)
-        if swapper is None:
-            logger.warning(
-                f"Graph had dangling incoming edges, can be e.g. "
-                f"because of a user sending a tx to a MEV bot contract, {tx_hash}"
-                f"So far these have almost exclusively been MEV bots."
-            )
-            return None
-
     return get_swap_from_eulerian_path(
         all_asset_flows,
         transfer_asset_flows,
