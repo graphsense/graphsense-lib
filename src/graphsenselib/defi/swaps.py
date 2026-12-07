@@ -75,23 +75,26 @@ def get_named_swapper(
     names exactly one.
 
     A relayer sends a 0x meta transaction for the user that signed it. A
-    filler sends the fill of a UniswapX order for the swapper of the order,
-    a resolver the fill of a 1inch limit order for the maker of the order."""
+    filler sends the fill of a UniswapX order for the swapper of the order.
+    (The maker of a 1inch limit order is no named swapper: see
+    get_order_maker.)"""
     swappers = {
         dlog["parameters"]["swapper"]
         for dlog in dlogs
         if dlog["name"] == "Fill" and "uniswapx" in dlog["log_def"]["tags"]
     }
-    maker = get_order_maker(dlogs)
-    if maker is not None:
-        swappers.add(maker)
     if parsed_input is not None and parsed_input["name"] == "executeMetaTxn":
         swappers.add(parsed_input["parameters"]["msgSender"])
     return swappers.pop() if len(swappers) == 1 else None
 
 
 def get_order_maker(dlogs: List[Dict[str, Any]]) -> Optional[str]:
-    """The maker of the 1inch limit orders that the tx fills, if it is one."""
+    """The maker of the 1inch limit orders that the tx fills, if it is one.
+
+    A resolver sends the fill of an order for its maker, but a user whose
+    swap an aggregator routes through an order sends the tx too: the maker
+    is the swapper only if the sender of the tx did not swap (see
+    get_swaps_from_flows)."""
     makers = {
         dlog["parameters"]["maker"]
         for dlog in dlogs
@@ -487,13 +490,16 @@ def get_swaps_from_flows(
     logs_raw: List[Dict[str, Any]],
     swapper: Optional[str] = None,
     venues: frozenset = frozenset(),
+    order_maker: Optional[str] = None,
 ) -> List[ExternalSwap]:
     """The swaps in a tx whose asset flows are all_asset_flows.
 
     swapper: the address that swaps, when the tx names it (get_named_swapper).
-    Otherwise it is the first that swapped (see get_swap_amounts) of the sender of the
-    tx, the contract it called (a smart wallet or a trading contract that
-    swaps for itself) and the senders of the flows, in this order. One that
+    Otherwise it is the first that swapped (see get_swap_amounts) of the
+    sender of the tx, order_maker (the maker of the 1inch limit order the tx
+    fills, get_order_maker), the contract the sender called (a smart wallet
+    or a trading contract that swaps for itself) and the senders of the
+    flows, in this order. One that
     paid and got several assets swaps at each counterparty it paid one asset
     and got another from (get_legs), a swap each. A venue (venues: the
     addresses that emit the swap events) or a token contract is never the
@@ -521,7 +527,7 @@ def get_swaps_from_flows(
             return []
         trades.append((swapper, swapper, *amounts))
     else:
-        candidates = [trace0.from_address, trace0.to_address] + [
+        candidates = [trace0.from_address, order_maker, trace0.to_address] + [
             flow.from_address for flow in all_asset_flows
         ]
         for address in dict.fromkeys(a.lower() for a in candidates if a is not None):
@@ -720,11 +726,12 @@ def handle_general_swap(
     swapper: Optional[str] = None,
     unlisted_swap_venues: frozenset = frozenset(),
     other_venues: frozenset = frozenset(),
+    order_maker: Optional[str] = None,
 ) -> List[ExternalSwap]:
     """Handle general swap detection from the asset flows of the tx.
 
-    swapper: see get_swaps_from_flows. unlisted_swap_venues, other_venues: see
-    get_swap_from_decoded_logs."""
+    swapper, order_maker: see get_swaps_from_flows. unlisted_swap_venues,
+    other_venues: see get_swap_from_decoded_logs."""
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
@@ -779,6 +786,7 @@ def handle_general_swap(
         logs_raw,
         swapper=swapper,
         venues=venues,
+        order_maker=order_maker,
     )
 
 
@@ -974,6 +982,7 @@ def get_swap_from_decoded_logs(
     #    swaps += [handle_order_record_swap(dlogs, logs_raw)]
     if strategy == SwapStrategy.SWAP:
         swapper = get_named_swapper(dlogs, parsed_input)
+        order_maker = get_order_maker(dlogs)
         general_swaps = handle_general_swap(
             dlogs,
             logs_raw,
@@ -982,6 +991,7 @@ def get_swap_from_decoded_logs(
             swapper,
             unlisted_swap_venues,
             other_venues,
+            order_maker,
         )
         if not general_swaps and swapper is not None:
             # the address that the tx names did not swap in it: detect as for
@@ -994,6 +1004,7 @@ def get_swap_from_decoded_logs(
                 None,
                 unlisted_swap_venues,
                 other_venues,
+                order_maker,
             )
         swaps += general_swaps
     elif strategy == SwapStrategy.COW_SETTLEMENT:

@@ -516,6 +516,34 @@ def test_1inch_order_is_found_in_a_tx_shaped_like_one_of_an_mev_bot():
     assert swaps[0].toPayment.endswith("_T13")
 
 
+def test_a_sender_whose_swap_fills_a_1inch_order_is_the_swapper():
+    """An aggregator routes the swap of the sender of the tx through a 1inch
+    limit order. The maker of the order swaps too, the other way round, but
+    the swap of the tx is the one of its sender (the tx
+    0x8e4078e4cbd05fc6d7df1556f97f1b7af62cd5de7a88301fe5dd615b4c4aad58)."""
+    logs = [
+        transfer(10, TOKEN_A, USER, ROUTER, 1000),
+        transfer(11, TOKEN_A, ROUTER, MAKER, 1000),
+        transfer(12, TOKEN_B, MAKER, ROUTER, 998),
+        raw_log(
+            13,
+            RESOLVER,
+            "OrderFilled(address,bytes32,uint256)",
+            topics=(MAKER,),
+            types=("bytes32", "uint256"),
+            values=(b"\x01" * 32, 0),
+        ),
+        transfer(14, TOKEN_B, ROUTER, USER, 998),
+    ]
+
+    swaps = detect(logs, [call(0, USER, ROUTER)])
+
+    assert len(swaps) == 1
+    assert (swaps[0].fromAddress, swaps[0].toAddress) == (USER, USER)
+    assert (swaps[0].fromAsset, swaps[0].fromAmount) == (TOKEN_A, 1000)
+    assert (swaps[0].toAsset, swaps[0].toAmount) == (TOKEN_B, 998)
+
+
 def uniswap_v2_swap(log_index, pool, sender, receiver):
     return raw_log(
         log_index,
