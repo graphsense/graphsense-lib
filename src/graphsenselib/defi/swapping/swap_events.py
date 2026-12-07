@@ -110,6 +110,7 @@ UNLISTED_SWAP_EVENTS = {
     "0x8d4e5e4cf68c4b7be730141ed4b1c725966c0e1df450c1a01b965afa060fa3e0": "Trade(address,address,address,address,uint256,uint256,uint256)",
     "0x908fb5ee8f16c6bc9bc3690973819f32a4d4b10188134543c88706e0e1d43378": "LOG_SWAP(address,address,address,uint256,uint256)",
     "0x93065b6ca8f9c36086d73ad337c4138513e460fcb4367c4880651b03da29494f": "SwapExactTokenToToken(address,address,address,address,address[],uint128[],uint256)",
+    "0x95f3b01351225fea0e69a46f68b164c9dea10284f12cd4a907ce66510ab7af6a": "TokensTraded(address,address,address,uint256,uint256,uint128,bool)",
     "0x9734819749a91fc3be03ea83205f924ee08479bd3f0da48efc91d94d050cac1e": "Swap(address,address,uint256,uint256,uint256)",
     "0x974dd0442e0b8c00fdbaae504edea1412d63bc110294a98b3c61ddcd0e703aa8": "Swapped2(bytes16,address,uint256,address,address,address,address,uint256,uint256,uint256)",
     "0x9cc2048b8af5eadff75759a3169b369efc538fb79c760fd396a4b355410b41b7": "Swapped(address,address,address,address,uint256,uint256,uint256,string)",
@@ -235,6 +236,7 @@ VENUE_EVENTS = {
     "0x84368bfe147605fe15d2ca558fb0ab52664fb9e27d640457122c6796608e6fdf": "BuybackDelegate_Swap(uint256,uint256,address,uint256,address)",
     "0x957ad1fc6d4d41da6d1a8d37303289ef3c4b78e0285ff5df1e12070ef0e62999": "SwapAndSendMarketing(uint256,uint256)",
     "0x97116cf6cd4f6412bb47914d6db18da9e16ab2142f543b86e207c24fbd16b23a": "LogAnySwapOut(address,address,address,uint256,uint256,uint256)",
+    "0x9cd6008e8d4ebd34fd9d022278fec7f95d133780ecc1a0dea459fae3e9675390": "TokensSent(uint256,bytes32,uint256,bytes32,uint256,uint8)",
     "0x9e5e9babc64d5ee90d6e92d73bf440b65cbf4a022cd1a322a0ee893c01adc2b8": "SwapAKCForEth(uint256)",
     "0xa3a2846538c60e47775faa60c6ae79b67dee6d97bb70e386ebbaf4c3a38e8b81": "SwapYtAndToken(address,address,address,address,int256,int256,uint256)",
     "0xa9c03b58d729c750f50b2c6854d5db412e7faa78156e5ddf9225285e19011ff7": "SwapAndMint(address,uint256,uint128,uint256,uint256)",
@@ -265,5 +267,6 @@ VENUE_EVENTS = {
 VENUE_ADDRESSES = frozenset(
     {
         "0xe0e0e08a6a4b9dc7bd67bcb7aade5cf48157d444",  # Ekubo Core
+        "0xaaaaaaaaa24eeeb8d57d431224f73832bc34f688",  # Ambient CrocSwapDex
     }
 )

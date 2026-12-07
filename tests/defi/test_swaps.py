@@ -1,3 +1,4 @@
+import pytest
 from eth_abi import encode as abi_encode
 from eth_utils import keccak
 
@@ -1189,13 +1190,17 @@ def test_a_pool_that_emits_only_a_venue_event_is_never_the_swapper():
 EKUBO_CORE = "0xe0e0e08a6a4b9dc7bd67bcb7aade5cf48157d444"
 
 
-def test_ekubo_core_is_never_the_swapper():
-    """Ekubo Core logs its swaps without a topic, so only its address marks
-    it as a venue."""
+AMBIENT = "0xaaaaaaaaa24eeeb8d57d431224f73832bc34f688"
+
+
+@pytest.mark.parametrize("venue", [EKUBO_CORE, AMBIENT], ids=["ekubo", "ambient"])
+def test_a_venue_known_by_address_is_never_the_swapper(venue):
+    """Ekubo Core logs its swaps without a topic and Ambient's CrocSwapDex
+    logs none, so only their address marks them as venues."""
     logs = [
-        transfer(10, TOKEN_B, EKUBO_CORE, BOT, 990),
+        transfer(10, TOKEN_B, venue, BOT, 990),
         transfer(11, TOKEN_A, OWNER, BOT, 1000),
-        transfer(12, TOKEN_A, BOT, EKUBO_CORE, 1000),
+        transfer(12, TOKEN_A, BOT, venue, 1000),
         balancer_v2_swap(13, TOKEN_C, TOKEN_C),
         transfer(14, TOKEN_B, BOT, OWNER, 990),
     ]
@@ -1203,6 +1208,67 @@ def test_ekubo_core_is_never_the_swapper():
     [swap] = detect(logs, [call(0, FILLER_EOA, BOT)])
 
     assert swap.fromAddress == OWNER
+
+
+CARBON_CONTROLLER = "0xc537e898cd774e2dcba3b14ea6f34c93d5ea45e1"
+
+
+def test_a_carbon_trade_is_a_swap_at_a_venue():
+    """The user trades at the Carbon DeFi controller and has the bought
+    token sent to a second address (as in tx
+    0x7f9ea1e15645ef67f8dff5e1bd094dbda3ab088775ae693865be2b62bc4e662e).
+    TokensTraded, which log_signatures does not decode, marks the swap and
+    the controller as its venue, which paid one token and got another."""
+    logs = [
+        transfer(10, TOKEN_A, USER, CARBON_CONTROLLER, 1000),
+        transfer(11, TOKEN_B, CARBON_CONTROLLER, OWNER, 990),
+        raw_log(
+            12,
+            CARBON_CONTROLLER,
+            "TokensTraded(address,address,address,uint256,uint256,uint128,bool)",
+            topics=(USER, TOKEN_A, TOKEN_B),
+            types=("uint256", "uint256", "uint128", "bool"),
+            values=(1000, 990, 1, False),
+        ),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, CARBON_CONTROLLER)])
+
+    assert (swap.fromAddress, swap.fromAsset) == (USER, TOKEN_A)
+    assert (swap.toAddress, swap.toAsset) == (OWNER, TOKEN_B)
+
+
+ALLBRIDGE = "0x609c690e8f7d68a59885c9132e812eebdaaf0c9e"
+MESSENGER = "0x" + "3e" * 20
+
+
+def allbridge_bridging(log_index):
+    """A user bridges TOKEN_A with Allbridge Core (as in tx
+    0xaeb6c1e92da806e30488a6d638fff51d3b4bfb014fbcdf474000773589d011cd): the
+    bridge takes a fee in the token and pays its messenger in ether."""
+    logs = [
+        transfer(log_index, TOKEN_A, USER, ROUTER, 1000),
+        transfer(log_index + 1, TOKEN_A, ROUTER, ALLBRIDGE, 10),
+        transfer(log_index + 2, TOKEN_A, ROUTER, POOL, 990),
+        raw_log(
+            log_index + 3,
+            ALLBRIDGE,
+            "TokensSent(uint256,bytes32,uint256,bytes32,uint256,uint8)",
+            types=("uint256", "bytes32", "uint256", "bytes32", "uint256", "uint8"),
+            values=(990, b"\x01" * 32, 1, b"\x02" * 32, 7, 1),
+        ),
+        balancer_v2_swap(log_index + 4, TOKEN_C, TOKEN_C),
+    ]
+    traces = [call(0, USER, ROUTER), call(1, ALLBRIDGE, MESSENGER, 5, "0")]
+    return logs, traces
+
+
+def test_a_bridge_is_never_the_swapper():
+    """The bridge got the token and paid ether, but it is a venue (its
+    TokensSent event marks it), not the swapper."""
+    logs, traces = allbridge_bridging(10)
+
+    assert ALLBRIDGE not in {swap.fromAddress for swap in detect(logs, traces)}
 
 
 def test_a_called_venue_is_never_the_swapper():
