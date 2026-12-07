@@ -310,10 +310,42 @@ def get_net_amounts(
     return given, got
 
 
-def swapped(address: str, all_asset_flows: List[AssetFlow]) -> bool:
-    """Whether address paid one asset and got another, net."""
+def get_swap_amounts(
+    address: str, all_asset_flows: List[AssetFlow], venues: frozenset
+) -> Optional[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
+    """((asset class, amount) paid, (asset class, amount) bought) if address
+    paid one asset and got another, net; else None.
+
+    A side payment is no paid asset: one that went only to addresses that
+    pay nothing in the tx and are no venue (venues: see
+    get_swap_from_flows), e.g. a tip to the block builder in ether
+    next to a swap of tokens."""
+    address = address.lower()
     given, got = get_net_amounts(address, all_asset_flows)
-    return len(given) == 1 and len(got) == 1
+    if len(given) > 1:
+        payers = {flow.from_address.lower() for flow in all_asset_flows}
+        side_payments = {
+            cls
+            for cls in given
+            if all(
+                flow.to_address.lower() not in payers | venues
+                for flow in all_asset_flows
+                if flow.from_address.lower() == address
+                and asset_class(flow.asset) == cls
+            )
+        }
+        if len(given) - len(side_payments) == 1:
+            given = {c: a for c, a in given.items() if c not in side_payments}
+    if len(given) != 1 or len(got) != 1:
+        return None
+    [paid] = given.items()
+    [bought] = got.items()
+    return paid, bought
+
+
+def swapped(address: str, all_asset_flows: List[AssetFlow], venues: frozenset) -> bool:
+    """Whether address paid one asset and got another, net (get_swap_amounts)."""
+    return get_swap_amounts(address, all_asset_flows, venues) is not None
 
 
 def create_payment_identifier(
@@ -338,85 +370,60 @@ def create_payment_identifier(
     return payment
 
 
-def get_swap_from_eulerian_path(
+def get_swap_from_flows(
     all_asset_flows: List[AssetFlow],
     transfer_asset_flows: List[AssetFlow],
     traces: List[Trace],
     logs_raw: List[Dict[str, Any]],
-    version: str,
     swapper: Optional[str] = None,
     venues: frozenset = frozenset(),
 ) -> Optional[ExternalSwap]:
-    """Extract swap information from eulerian path analysis.
+    """The swap of the swapper in a tx whose asset flows are all_asset_flows.
 
-    swapper: the address that swaps, when the tx names it (get_named_swapper);
-    otherwise it is the sender of the tx or, if that moved nothing, the
-    contract it called if that swapped (see swapped), else the sender of the
-    first transfer that is not from a venue (venues: the addresses that
-    emit the swap events) or a token contract."""
+    swapper: the address that swaps, when the tx names it (get_named_swapper).
+    Otherwise it is the first that swapped (see swapped) of the sender of the
+    tx, the contract it called (a smart wallet or a trading contract that
+    swaps for itself) and the senders of the transfers, in their order. A
+    venue (venues: the addresses that emit the swap events) or a token
+    contract is never the swapper: a pool pays out first, a token contract
+    can sell its fees in the tx. Nor is a contract that only passes assets
+    on, keeping no more than one of them (e.g. a filler's profit): it swaps
+    for someone else."""
     trace0 = traces[0]
     assert (
         trace0.trace_address == ""
     )  # this means the trace is the first trace of the tx
-    sender = swapper or trace0.from_address
-
-    # get all the amounts outgoing from the sender
-    outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
-        sender, all_asset_flows
-    )
-
-    # CASE WHERE THE SENDER OF THE TX IS NOT THE SWAPPER
-    if swapper is None and len(outgoing_amounts) == 0 and len(incoming_amounts) == 0:
-        version += "sender-not-swapper"
-        called = trace0.to_address
-        if called is not None and swapped(called, all_asset_flows):
-            # a contract that swaps for itself: a smart wallet or a trading
-            # contract the sender calls
-            sender = called
-        else:
-            # A contract that only passes assets on (it keeps no more than
-            # one of them, e.g. a filler's profit) swaps for someone else.
-            # A pool pays out first, a token contract can sell its fees in
-            # the tx: neither is the swapper.
-            not_swappers = venues | {flow.asset for flow in all_asset_flows}
-            guesses = [
-                flow.from_address
-                for flow in transfer_asset_flows
-                if flow.from_address.lower() not in not_swappers
-                and flow.from_address.lower() != ZERO_ADDRESS
-            ]
-            if not guesses:
-                return None  # no transfer to guess the swapper from
-            sender = guesses[0]
-            # A guess: often a pool that pays out first. One with several
-            # transfers is a contract in the middle, not the swapper.
-            outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
-                sender, all_asset_flows
-            )
-            if len(outgoing_amounts) != 1 or len(incoming_amounts) != 1:
-                logger.warning(
-                    f"Guessed swapper {sender} has several transfers, "
-                    f"{logs_raw[0]['tx_hash'].hex()}"
-                )
-                return None
-
     tx_hash = logs_raw[0]["tx_hash"].hex()
+
+    if swapper is None:
+        not_swappers = (
+            venues | {flow.asset for flow in all_asset_flows} | {ZERO_ADDRESS}
+        )
+        candidates = [trace0.from_address, trace0.to_address] + [
+            flow.from_address for flow in transfer_asset_flows
+        ]
+        swapper = next(
+            (
+                address
+                for address in candidates
+                if address is not None
+                and address.lower() not in not_swappers
+                and swapped(address, all_asset_flows, venues)
+            ),
+            None,
+        )
+        if swapper is None:
+            logger.warning(f"No address paid one asset for another, {tx_hash}")
+            return None
+    sender = swapper
 
     # What the swapper paid and got, net: refunds, fees and a sell split over
     # several routes are several transfers of one asset.
-    given, got = get_net_amounts(sender, all_asset_flows)
-    if not len(given) == 1:
-        logger.warning(
-            f"Expected exactly one outgoing amount, got {len(given)}, {tx_hash}"
-        )
+    amounts = get_swap_amounts(sender, all_asset_flows, venues)
+    if amounts is None:
+        logger.warning(f"{sender} did not pay one asset for another, {tx_hash}")
         return None
-    if not len(got) == 1:
-        logger.warning(
-            f"Expected exactly one incoming amount, got {len(got)}, {tx_hash}"
-        )
-        return None
-    [(paid_asset, paid)] = given.items()
-    [(bought_asset, bought)] = got.items()
+    (paid_asset, paid), (bought_asset, bought) = amounts
     minted = {
         asset_class(flow.asset)
         for flow in transfer_asset_flows
@@ -487,35 +494,6 @@ def get_swap_from_eulerian_path(
 #        fromPayment=fromPayment,
 #        toPayment=fromPayment,
 #    )
-
-
-def filter_graph_for_eulerian_path(
-    G: nx.DiGraph, all_asset_flows: List[AssetFlow]
-) -> Tuple[nx.DiGraph, List[AssetFlow]]:
-    """Filter graph by removing dangling nodes to make it eulerian."""
-    nodes = G.nodes
-
-    # First try: Remove edges where the source node has no outgoing edges
-    missing_outgoing = set()
-    for node in nodes:
-        if G.in_degree(node) == 1:
-            if G.out_degree(node) == 0:
-                missing_outgoing.add(node)
-
-    all_asset_flows_filtered = [
-        flow
-        for flow in all_asset_flows
-        if flow.from_address.lower() not in missing_outgoing
-        and flow.to_address.lower() not in missing_outgoing
-    ]
-    all_from_tos_filtered = [
-        (flow.from_address, flow.to_address) for flow in all_asset_flows_filtered
-    ]
-
-    G_filtered = nx.DiGraph()
-    G_filtered.add_edges_from(all_from_tos_filtered)
-
-    return G_filtered, all_asset_flows_filtered
 
 
 def visualize_graph(
@@ -614,9 +592,9 @@ def handle_general_swap(
     swapper: Optional[str] = None,
     unlisted_swap_venues: frozenset = frozenset(),
 ) -> Optional[ExternalSwap]:
-    """Handle general swap detection using graph analysis.
+    """Handle general swap detection from the asset flows of the tx.
 
-    swapper: see get_swap_from_eulerian_path. unlisted_swap_venues: see
+    swapper: see get_swap_from_flows. unlisted_swap_venues: see
     get_swap_from_decoded_logs."""
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
@@ -642,18 +620,15 @@ def handle_general_swap(
     if len(all_asset_flows) < 2:
         logger.warning(f"Not enough transfers to detect a general swap , {tx_hash}")
         return None
-    all_from_tos = [(flow.from_address, flow.to_address) for flow in all_asset_flows]
     venues = unlisted_swap_venues | frozenset(
         dlog["address"].lower() for dlog in dlogs if "swap" in dlog["log_def"]["tags"]
     )
 
-    # Build graph
-    # The graph can fall apart: a tx can also move assets that have nothing
-    # to do with the swap (a fee, a tip, a second user's transfer).
-    G = nx.DiGraph()
-    G.add_edges_from(all_from_tos)
-
     if visualize:
+        G = nx.DiGraph()
+        G.add_edges_from(
+            (flow.from_address, flow.to_address) for flow in all_asset_flows
+        )
         tx_sender = None
         if traces and traces[0].trace_address == "":
             tx_sender = traces[0].from_address
@@ -662,40 +637,11 @@ def handle_general_swap(
         ]
         visualize_graph(G, tx_hash, get_swap_edges(dlogs), transfer_edges, tx_sender)
 
-    # Check if we can find a eulerian path
-    if nx.is_eulerian(G):
-        return get_swap_from_eulerian_path(
-            all_asset_flows,
-            transfer_asset_flows,
-            traces,
-            logs_raw,
-            version="swap",
-            swapper=swapper,
-            venues=venues,
-        )
-
-    # Handle non-eulerian paths by filtering
-    G_filtered, all_asset_flows_filtered = filter_graph_for_eulerian_path(
-        G, all_asset_flows
-    )
-
-    if G_filtered.number_of_nodes() and nx.is_eulerian(G_filtered):
-        return get_swap_from_eulerian_path(
-            all_asset_flows_filtered,
-            transfer_asset_flows,
-            traces,
-            logs_raw,
-            version="swap-prune-dangling-out",
-            swapper=swapper,
-            venues=venues,
-        )
-
-    return get_swap_from_eulerian_path(
+    return get_swap_from_flows(
         all_asset_flows,
         transfer_asset_flows,
         traces,
         logs_raw,
-        version="swap-non-eulerian",
         swapper=swapper,
         venues=venues,
     )
@@ -881,13 +827,23 @@ def get_swap_from_decoded_logs(
     if strategy == SwapStrategy.SWAP:
         swapper = get_named_swapper(dlogs, parsed_input)
         swap = handle_general_swap(
-            dlogs, logs_raw, traces, visualize, swapper, unlisted_swap_venues
+            dlogs,
+            logs_raw,
+            traces,
+            visualize,
+            swapper,
+            unlisted_swap_venues,
         )
         if swap is None and swapper is not None:
             # the address that the tx names did not swap in it: detect as for
             # a tx that names nobody
             swap = handle_general_swap(
-                dlogs, logs_raw, traces, visualize, None, unlisted_swap_venues
+                dlogs,
+                logs_raw,
+                traces,
+                visualize,
+                None,
+                unlisted_swap_venues,
             )
         swaps += [swap]
     elif strategy == SwapStrategy.COW_SETTLEMENT:

@@ -569,10 +569,10 @@ def test_called_contract_that_swaps_in_several_transfers_is_the_swapper():
     assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 985)
 
 
-def test_guessed_swapper_with_several_transfers_is_no_swap():
-    """Neither the sender nor the contract it calls swapped, so the swapper
-    can only be guessed: the sender of the first transfer. Here that is a
-    pool that pays out twice and is paid twice, a contract in the middle."""
+def test_a_contract_that_swaps_in_another_ones_tx_is_the_swapper():
+    """Neither the sender nor the contract it calls moved an asset. A router
+    sells a token it holds in two transfers and keeps what it bought: it is
+    the swapper, of the sums, though it sends and gets several transfers."""
     logs = [
         transfer(10, TOKEN_B, POOL, ROUTER, 590),
         transfer(11, TOKEN_A, ROUTER, POOL, 600),
@@ -582,7 +582,31 @@ def test_guessed_swapper_with_several_transfers_is_no_swap():
         uniswap_v2_swap(15, POOL, ROUTER, ROUTER),
     ]
 
-    assert detect(logs, [call(0, USER, RELAYER)]) == []
+    [swap] = detect(logs, [call(0, USER, RELAYER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (
+        ROUTER,
+        TOKEN_A,
+        1000,
+    )
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 985)
+
+
+def test_a_contract_that_only_passes_assets_on_is_not_the_swapper():
+    """A relayer's contract sells the user's token and passes the bought
+    token on, keeping a fee in it: the user swapped, not the contract."""
+    logs = [
+        transfer(10, TOKEN_A, USER, ROUTER, 1000),
+        transfer(11, TOKEN_A, ROUTER, POOL, 1000),
+        transfer(12, TOKEN_B, POOL, ROUTER, 990),
+        uniswap_v2_swap(13, POOL, ROUTER, ROUTER),
+        transfer(14, TOKEN_B, ROUTER, USER, 980),
+    ]
+
+    [swap] = detect(logs, [call(0, RELAYER, ROUTER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (USER, TOKEN_A, TOKEN_B)
+    assert (swap.fromAmount, swap.toAmount) == (1000, 980)
 
 
 def test_several_transfers_of_the_same_asset_both_ways_are_no_swap():
@@ -772,13 +796,13 @@ def test_ether_paid_and_partly_refunded_is_no_swap():
     """The user pays ether and gets some of it back, and nothing else: a
     swap of ether for ether is no swap."""
     logs = [
-        transfer(10, TOKEN_A, ROUTER, POOL, 1000),
-        transfer(11, TOKEN_B, POOL, BRIDGE, 990),
-        uniswap_v2_swap(12, POOL, ROUTER, BRIDGE),
+        transfer(10, TOKEN_B, POOL, BRIDGE, 990),
+        uniswap_v2_swap(11, POOL, ROUTER, BRIDGE),
     ]
     traces = [
         call(0, USER, ROUTER, value=1000),
         call(1, ROUTER, USER, value=10, trace_address="0"),
+        call(2, ROUTER, POOL, value=990, trace_address="1"),
     ]
 
     assert detect(logs, traces) == []
@@ -1003,3 +1027,67 @@ def test_a_swap_event_log_signatures_does_not_decode_marks_a_swap():
 
     assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (USER, TOKEN_A, TOKEN_B)
     assert get_unlisted_swap_venues(logs) == {VAULT}
+
+
+BUILDER = "0x" + "9b" * 20
+
+
+def test_a_tip_to_the_block_builder_is_no_paid_asset():
+    """A bot pays a token for another and tips the block builder in ether:
+    the bot swapped the token, the tip is a side payment."""
+    logs = [
+        transfer(10, TOKEN_A, BOT, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, BOT, 990),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+    ]
+    traces = [call(0, FILLER_EOA, BOT), call(1, BOT, BUILDER, 7, trace_address="0")]
+
+    [swap] = detect(logs, traces)
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (BOT, TOKEN_A, 1000)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 990)
+
+
+def test_a_payment_to_a_venue_is_no_side_payment():
+    """The user pays two tokens into the pool and gets a third: two paid
+    assets, no swap of one for another."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_C, USER, POOL, 50),
+        transfer(12, TOKEN_B, POOL, USER, 990),
+        uniswap_v2_swap(13, POOL, ROUTER, USER),
+    ]
+
+    assert detect(logs, [call(0, USER, ROUTER)]) == []
+
+
+def test_a_sender_that_only_pays_a_bot_is_not_the_swapper():
+    """The sender pays the bot it calls a dust amount of ether, and a contract
+    of the bot swaps: that contract is the swapper."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, FILLER, 990),
+        transfer(11, TOKEN_A, FILLER, POOL, 1000),
+        uniswap_v2_swap(12, POOL, FILLER, FILLER),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, BOT, value=1)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (
+        FILLER,
+        TOKEN_A,
+        TOKEN_B,
+    )
+
+
+def test_a_called_venue_is_never_the_swapper():
+    """The user calls a Uniswap v1 exchange and has the bought token sent to
+    another address: the exchange paid one asset and got another, but it is
+    the venue, not the swapper."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, RELAYER, 990),
+        uniswap_v1_token_purchase(11, POOL, USER, 1000, 990),
+    ]
+
+    swaps = detect(logs, [call(0, USER, POOL, value=1000)])
+
+    assert POOL not in {swap.fromAddress for swap in swaps}
