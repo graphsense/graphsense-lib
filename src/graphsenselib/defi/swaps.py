@@ -70,12 +70,16 @@ def get_named_swapper(
     names exactly one.
 
     A relayer sends a 0x meta transaction for the user that signed it. A
-    filler sends the fill of a UniswapX order for the swapper of the order."""
+    filler sends the fill of a UniswapX order for the swapper of the order,
+    a resolver the fill of a 1inch limit order for the maker of the order."""
     swappers = {
         dlog["parameters"]["swapper"]
         for dlog in dlogs
         if dlog["name"] == "Fill" and "uniswapx" in dlog["log_def"]["tags"]
     }
+    maker = get_order_maker(dlogs)
+    if maker is not None:
+        swappers.add(maker)
     if parsed_input is not None and parsed_input["name"] == "executeMetaTxn":
         swappers.add(parsed_input["parameters"]["msgSender"])
     return swappers.pop() if len(swappers) == 1 else None
@@ -293,6 +297,12 @@ def get_net_amounts(
     return given, got
 
 
+def swapped(address: str, all_asset_flows: List[AssetFlow]) -> bool:
+    """Whether address paid one asset and got another, net."""
+    given, got = get_net_amounts(address, all_asset_flows)
+    return len(given) == 1 and len(got) == 1
+
+
 def create_payment_identifier(
     tx_hash_hex: str, source_type: str, source_index: int
 ) -> str:
@@ -326,8 +336,9 @@ def get_swap_from_eulerian_path(
     """Extract swap information from eulerian path analysis.
 
     swapper: the address that swaps, when the tx names it (get_named_swapper);
-    otherwise it is the sender of the tx or, if that moved nothing, the sender
-    of the first transfer."""
+    otherwise it is the sender of the tx or, if that moved nothing, the
+    contract it called if that swapped (see swapped), else the sender of the
+    first transfer."""
     trace0 = traces[0]
     assert (
         trace0.trace_address == ""
@@ -341,22 +352,30 @@ def get_swap_from_eulerian_path(
 
     # CASE WHERE THE SENDER OF THE TX IS NOT THE SWAPPER
     if swapper is None and len(outgoing_amounts) == 0 and len(incoming_amounts) == 0:
-        if not transfer_asset_flows:
-            return None  # only ether moved, no token transfer to guess from
-        # todo this might not be true if the first transfer is ETH
-        sender = transfer_asset_flows[0].from_address
         version += "sender-not-swapper"
-        # A guess: often a pool that pays out first. One with several
-        # transfers is a contract in the middle, not the swapper.
-        outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
-            sender, all_asset_flows
-        )
-        if len(outgoing_amounts) != 1 or len(incoming_amounts) != 1:
-            logger.warning(
-                f"Guessed swapper {sender} has several transfers, "
-                f"{logs_raw[0]['tx_hash'].hex()}"
+        called = trace0.to_address
+        if called is not None and swapped(called, all_asset_flows):
+            # a contract that swaps for itself: a smart wallet or a trading
+            # contract the sender calls
+            sender = called
+        else:
+            # A contract that only passes assets on (it keeps no more than
+            # one of them, e.g. a filler's profit) swaps for someone else.
+            if not transfer_asset_flows:
+                return None  # only ether moved, no token transfer to guess from
+            # todo this might not be true if the first transfer is ETH
+            sender = transfer_asset_flows[0].from_address
+            # A guess: often a pool that pays out first. One with several
+            # transfers is a contract in the middle, not the swapper.
+            outgoing_amounts, incoming_amounts = get_asset_flows_of_address(
+                sender, all_asset_flows
             )
-            return None
+            if len(outgoing_amounts) != 1 or len(incoming_amounts) != 1:
+                logger.warning(
+                    f"Guessed swapper {sender} has several transfers, "
+                    f"{logs_raw[0]['tx_hash'].hex()}"
+                )
+                return None
 
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
