@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [2.24.1] - 2026-12-07
+
+Fixes a hang of `tagpack-tool sync` and of other commands that run a worker pool. The API version stays 2.22.0 (no OpenAPI change, no new Python client).
+
+### Library
+
+#### Fixed
+- **A worker pool that is closed right after it started no longer hangs.** A pool worker that got the stop signal (SIGTERM) while it still ran another library's at-fork hook survived it, and the parent waited for it forever. This happened mostly on a repo with no tagpacks to insert. Such a worker now stops at once.
+
 ## [2.24.0] - 2026-12-04
 
 `GET /eth/txs/{tx}/conversions` finds swaps through more protocols, and a cluster-mapping run needs less memory and writes only the mappings that changed. The API version stays 2.22.0 (no OpenAPI change, no new Python client).
