@@ -456,6 +456,118 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
         )
         assert conversions == []
 
+    @pytest.mark.regression
+    def test_conversions_swap_event_without_sender(self):
+        """A tx with a decoded Swap event that has no sender field.
+
+        Reading the sender of the event raised KeyError 'sender', so the
+        endpoint answered HTTP 500. Now the tx has no conversion.
+        """
+        conversions, _ = get_data_from_endpoint(
+            self.current_url,
+            "eth/txs/0x417e243caaaa6a1238fe09c985e190cc8b608dcea87789dc9b741341b184fc42/conversions",
+        )
+        assert conversions == []
+
+    @pytest.mark.regression
+    def test_conversions_failed_contract_creation(self):
+        """A tx whose contract creation failed: its root trace has no receiver.
+
+        Normalizing that trace raised, so the endpoint answered HTTP 500. Now
+        the tx has no conversion.
+        """
+        conversions, _ = get_data_from_endpoint(
+            self.current_url,
+            "eth/txs/0x8850c48bf934b8626ddd834181c4665d00cca50d77371256804b4424faee42a9/conversions",
+        )
+        assert conversions == []
+
+    @pytest.mark.regression
+    def test_conversions_pool_is_not_the_swapper(self):
+        """USDC for WBTC by a trading bot at a Uniswap v3 pool.
+
+        Before, the pool was reported as the address that swaps (WBTC for
+        USDC, the reverse trade). A pool is a venue and never the swapper; the
+        bot is the first address that swapped, net.
+        """
+        self.assert_dex_swap(
+            "0xd3911e1259733c3ffa2e0e6801e7fa16f88ad6e6f9f1eaa451590712244e4ab7",
+            swapper="0x0000006daea1723962647b7e189d311d757fb793",
+            sold=("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", 19970984917),
+            bought=("0x2260fac5e5542a773aa44fbcfedf7c193bc2c599", 59270000),
+        )
+
+    @pytest.mark.regression
+    def test_conversions_bought_asset_goes_to_another_address(self):
+        """WETH for USDT, where the pool sends the USDT to an address other
+        than the sender of the tx.
+
+        The sender only pays and the receiver only gets, so no address swapped
+        net and the tx had no conversion. Now the swap is reported for the
+        sender, with the receiver as to_address.
+        """
+        tx_hash = "0xe33ede9cf8b7a94a7e9b2c1a0c08c7b6997335e9ff3fe3057be1813a8e2a0919"
+        self.assert_dex_swap(
+            tx_hash,
+            swapper="0xc3a99a855d060d727367c599ecb2423e0bebee24",
+            sold=("0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", 36640598656910900000),
+            bought=("0xdac17f958d2ee523a2206206994597c13d831ec7", 96507537382),
+        )
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"eth/txs/{tx_hash}/conversions"
+        )
+        assert (
+            conversions[0]["to_address"] == "0xd17b3c9784510e33cd5b87b490e79253bcd81e2e"
+        )
+
+    @pytest.mark.regression
+    def test_conversions_one_swap_per_pool_of_a_bot(self):
+        """A bot pays WETH at two pools and gets a different token from each.
+
+        The bot pays one asset and gets two, so it did not swap one asset for
+        one other and the tx had no conversion. Now the tx has one swap per
+        pool the bot traded at.
+        """
+        tx_hash = "0x9f48f51ef309d706d3a7798ad86e647d3a63f7d306e4e6dd9b5fd9bcc6571ac3"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"eth/txs/{tx_hash}/conversions"
+        )
+        bot = "0x429cf888dae41d589d57f6dc685707bec755fe63"
+        weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+        assert sorted(
+            (
+                c["conversion_type"],
+                c["from_address"],
+                c["to_address"],
+                c["from_asset"],
+                int(c["from_amount"], 16),
+                c["to_asset"],
+                int(c["to_amount"], 16),
+            )
+            for c in conversions
+        ) == sorted(
+            [
+                (
+                    "dex_swap",
+                    bot,
+                    bot,
+                    weth,
+                    152735999959498752,
+                    "0xfb642b299917d0e1133da0a75a4ce212bd2acffa",
+                    1215698095728231,
+                ),
+                (
+                    "dex_swap",
+                    bot,
+                    bot,
+                    weth,
+                    155183999969394688,
+                    "0x24d541c86dd44bc6ce0a0511cf3146c37388ec4c",
+                    1035242324361216,
+                ),
+            ]
+        )
+
 
 #    @pytest.mark.regression
 #    def test_conversions_bridge_btc_eth_general(self):
