@@ -5,7 +5,8 @@ from graphsenselib.utils.accountmodel import ensure_0x_prefix
 
 class Trace(BaseModel):
     from_address: str
-    to_address: str
+    # None for a trace without a receiver, e.g. a contract creation that failed
+    to_address: Optional[str]
     value: int
     is_call: bool
     trace_index: Optional[int]
@@ -21,7 +22,11 @@ class Trace(BaseModel):
                 is_call = trace["call_type"] == "call"
                 trace_index = trace["trace_index"]
                 from_address = ensure_0x_prefix(trace["from_address"].hex()).lower()
-                to_address = ensure_0x_prefix(trace["to_address"].hex()).lower()
+                to_address = (
+                    None
+                    if trace["to_address"] is None
+                    else ensure_0x_prefix(trace["to_address"].hex()).lower()
+                )
                 value = trace["value"]
                 if trace["trace_address"] is None:  # Legacy version of ""
                     trace_address = ""

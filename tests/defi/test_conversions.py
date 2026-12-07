@@ -207,3 +207,41 @@ class TestHalfBridges:
         assert result == conversions_mod.DetectedConversions(
             conversions=(), half_bridges=(HALF_BRIDGES["v2_burn"],)
         )
+
+
+async def test_a_failed_contract_creation_has_no_conversions():
+    """The root trace of a tx whose contract creation failed has no receiver
+    (the rows of tx 0x8850c48bf934b8626ddd834181c4665d00cca50d77371256804b4424faee42a9).
+    Normalizing it raised, so /conversions answered HTTP 500."""
+    tx_hash = bytes.fromhex(
+        "8850c48bf934b8626ddd834181c4665d00cca50d77371256804b4424faee42a9"
+    )
+    creator = bytes.fromhex("d5d730a0cff08294473e54d0567f132005517050")
+    tx = {
+        "tx_hash": tx_hash,
+        "block_id": 12662382,
+        "from_address": creator,
+        "to_address": bytes.fromhex("5fcc1b29dd2a8f93881931efb33521d3ec74d05d"),
+        "value": 0,
+        "receipt_status": 0,
+    }
+    root_trace = {
+        "block_id": 12662382,
+        "trace_index": 834,
+        "tx_hash": tx_hash,
+        "trace_address": "",
+        "call_type": None,
+        "trace_type": "create",
+        "from_address": creator,
+        "to_address": None,
+        "value": 0,
+        "status": 0,
+        "error": "invalid opcode: opcode 0xa9 not defined",
+    }
+    db = MagicMock()
+    db.fetch_transaction_logs = AsyncMock(return_value=[])
+    db.fetch_transaction_traces = AsyncMock(return_value=[root_trace])
+
+    result = await conversions_mod.get_conversions_from_db("eth", db, tx)
+
+    assert result == conversions_mod.DetectedConversions()
