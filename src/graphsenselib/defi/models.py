@@ -8,6 +8,9 @@ class Trace(BaseModel):
     # None for a trace without a receiver, e.g. a contract creation that failed
     to_address: Optional[str]
     value: int
+    # the trace moves value to to_address: a call, and on eth also a contract
+    # creation (its value goes to the new contract) or a self-destruct (the
+    # contract's balance goes to to_address); a delegatecall moves none
     is_call: bool
     trace_index: Optional[int]
     trace_address: Optional[str]
@@ -19,7 +22,10 @@ class Trace(BaseModel):
         traces = []
         for trace in trace_dicts:
             if network == "eth":
-                is_call = trace["call_type"] == "call"
+                is_call = trace["call_type"] == "call" or (
+                    trace["trace_type"] in ("create", "suicide")
+                    and trace["to_address"] is not None  # no failed creation
+                )
                 trace_index = trace["trace_index"]
                 from_address = ensure_0x_prefix(trace["from_address"].hex()).lower()
                 to_address = (

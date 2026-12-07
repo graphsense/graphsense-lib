@@ -250,3 +250,38 @@ async def test_a_failed_contract_creation_has_no_conversions():
     result = await conversions_mod.get_conversions_from_db("eth", db, tx)
 
     assert result == conversions_mod.DetectedConversions()
+
+
+def eth_trace(trace_type, call_type, to_address, value=10**18):
+    return {
+        "trace_index": 1,
+        "trace_address": "0",
+        "trace_type": trace_type,
+        "call_type": call_type,
+        "from_address": bytes.fromhex("11" * 20),
+        "to_address": None if to_address is None else bytes.fromhex(to_address),
+        "value": value,
+    }
+
+
+@pytest.mark.parametrize(
+    "trace_type, call_type, to_address, moves_value",
+    [
+        ("call", "call", "22" * 20, True),
+        ("call", "delegatecall", "22" * 20, False),
+        # the value of a creation goes to the new contract
+        ("create", None, "22" * 20, True),
+        # a self-destruct sends the contract's balance to to_address
+        ("suicide", None, "22" * 20, True),
+        # a creation that failed has no new contract, its value did not move
+        ("create", None, None, False),
+    ],
+)
+def test_the_eth_traces_that_move_value(trace_type, call_type, to_address, moves_value):
+    """Swap detection takes the value of these traces as ether flows (as in
+    tx 0xba6dfc96ad213e5a2492948fb2ffaecb44b60cb1b5fbc25e43c309010ce5b91e,
+    whose creation sends the ether its new contract trades with)."""
+    [trace] = Trace.dicts_to_normalized(
+        "eth", [eth_trace(trace_type, call_type, to_address)], {}
+    )
+    assert trace.is_call is moves_value
