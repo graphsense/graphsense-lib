@@ -1265,6 +1265,25 @@ def test_the_builder_tip_of_a_payer_is_not_what_it_bought():
     assert (swap.toAddress, swap.toAsset) == (OWNER, TOKEN_B)
 
 
+def test_a_payer_that_passes_the_bought_token_on_swaps_to_its_receiver():
+    """The contract the sender calls pays a token, gets the bought token from
+    the pool, takes no cut and sends it on to a second address (as in tx
+    0x6d03f67a5c4cfc51a698faa2dde0417d5760934d1fb3ce5ffc3a300818322bea). The
+    token went straight from the payer to that address, but the payer only
+    passed it on: it is what the payer bought, not a side payment."""
+    logs = [
+        transfer(10, TOKEN_B, POOL, BOT, 990),
+        transfer(11, TOKEN_A, BOT, POOL, 1000),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, TOKEN_B, BOT, OWNER, 990),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, BOT)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (BOT, TOKEN_A, 1000)
+    assert (swap.toAddress, swap.toAsset, swap.toAmount) == (OWNER, TOKEN_B, 990)
+
+
 def test_of_two_receivers_of_as_much_the_first_is_the_receiver():
     logs = [
         transfer(10, TOKEN_A, USER, POOL, 1000),

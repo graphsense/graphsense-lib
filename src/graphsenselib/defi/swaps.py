@@ -395,10 +395,11 @@ def get_split_swap(
     get_trade_amounts), and no dust of ether (DUST_WEI). The receiver only
     got, an asset the payer did not pay that a venue paid out in the tx (not
     one a token contract made up, e.g. by a hook), and not straight from the
-    payer (that is a side payment). Of several receivers of that asset, it is
-    the one that got the most (the first in the flows of those that got as
-    much); receivers of different assets make no swap, their amounts do not
-    compare. Neither is one of not_swappers."""
+    payer an asset the payer paid net (that is a side payment, e.g. a tip;
+    the payer can pass the bought asset on). Of several receivers of that
+    asset, it is the one that got the most (the first in the flows of those
+    that got as much); receivers of different assets make no swap, their
+    amounts do not compare. Neither is one of not_swappers."""
     payer = None
     for address in payers:
         if address is None or address.lower() in not_swappers:
@@ -412,10 +413,13 @@ def get_split_swap(
             break
     if payer is None:
         return None
+    # what the payer paid of the assets it paid net, e.g. a tip to the block
+    # builder; an asset it only passed on (the bought one) does not count
+    paid_net, _ = get_net_amounts(payer, tx_flows.of(payer))
     paid_by_payer = {
         (flow.to_address.lower(), asset_class(flow.asset))
         for flow in tx_flows.of(payer)
-        if flow.from_address.lower() == payer
+        if flow.from_address.lower() == payer and asset_class(flow.asset) in paid_net
     }
     paid_out_by_venues = {
         asset_class(flow.asset)
