@@ -13,8 +13,10 @@ address only.
 
 Found by event name in a signature database (openchain.xyz) over a uniform
 sample of 102,934 Ethereum txs and a sample of 31,751 Tron txs (JustSwap,
-SunPump and other Tron pools), and kept where marking such txs as swap txs found more swaps than
-wrong ones. Bridge and cross-chain events (the bought
+SunPump and other Tron pools), and kept where marking such txs as swap txs
+found more swaps than wrong ones. A few events of Tron venues that no
+signature database names were found by reading the swaps of these venues;
+their value says what they are. Bridge and cross-chain events (the bought
 asset leaves the chain), liquidity and staking events, the fee swaps of
 token contracts and info or error events mark venues only (VENUE_EVENTS).
 """
@@ -47,6 +49,7 @@ UNLISTED_SWAP_EVENTS = {
     "0x27db09392d7d230eb65a11bd84925fb8da90df8a067ca8a4fc2933b4f637262b": "Swap(int24,uint256,uint256)",
     "0x2952f5e0e1d25d547d0556be0fc7ce2a78eec88b21369ecb37e214e1d28a33e1": "Swap(uint256,address,uint256,address,uint256,address)",
     "0x298c349c742327269dc8de6ad66687767310c948ea309df826f5bd103e19d207": "Swap(uint256,uint256,uint256,uint256)",
+    "0x2bc91bc567ca792a0bc2d1f036ba31a107ac469b83ea22af388676484790db04": "unknown signature: two-way token converter",
     "0x300b4a9ac356114be2eaffe0f530cd615f14560df4b634adc11142d1358e8976": "SwapExecuted(address,address,address,uint256,uint256,address)",
     "0x30bbea603a7b36858fe5e3ec6ba5ff59dde039d02120d758eacfaed01520577d": "KyberTrade(address,address,uint256,uint256,uint256,bytes32[],bytes32[],uint256[],uint256[],uint256[],uint256[])",
     "0x3145c7c5a7804148dd68148a26f9f6a2ad2816be643e0f456290a8b81b9c5154": "Swap(address,address,address,uint256,uint256,(uint8,address,address,address,uint24,int24,address,bytes)[])",
@@ -59,7 +62,9 @@ UNLISTED_SWAP_EVENTS = {
     "0x3e5691bfb48667c037c1014f0b320bbf4095c37ad5cd1f0b2573366756f54ac6": "TradeExecute(address,address,uint256,address,uint256,address,bool)",
     "0x3ec01f4da9d8c31a1cdb8e6e7231364ba5ef0850b01daaa44a9f126f920693c6": "LogTokenSwap(address,address,uint256,address,uint256)",
     "0x3fcfb2f2e0146d5be7268f9e4cd3c4c0ce3428f68805db227b7fc378db7519ac": "TradeExecuted(address,address,address,uint256,uint256)",
+    "0x409c9d95ad084903a0fa48cf49923a9919dd349c1bfbb781f1521f843c3b5294": "unknown signature: order fill of TronWatch Market",
     "0x40a6ba9513d09e3488135e0e0d10e2d4382b792720155b144cbea89ac9db6d34": "LiquidityProviderSwap(address,address,uint256,uint256,address,address)",
+    "0x411f5357b9d74901b22035f8d4cb17121199f0708fec77557623a0a82d3e24b4": "onTrxPurchase(address,uint256,uint256)",
     "0x4294f3cfba9ff22cfa9cb602947f7656aa160c0a6c8fa406a28e12bed6bf2093": "SwapERC20(uint256,address)",
     "0x431d62569d69247969ee24b65452f881ddcc12e42b7b71c324403449f870c0d3": "Conversion(address,address,address,uint256,uint256,uint256,uint256)",
     "0x43415e25edb52db0638ec44209302ce9df6ab6fa46a2233aee34f9c75471ea26": "SwapExecuted(address,address,address,uint256,uint256,uint256,uint256)",
@@ -106,10 +111,12 @@ UNLISTED_SWAP_EVENTS = {
     "0x7cbff921ae1f3ea71284120d2aabde13587df067f2bb5c831ea6e35d7a9242ac": "SwapAndForwardedEth(uint256,address,address,uint256,address,bytes)",
     "0x7cccba040ba0caccc59d83f9d30d6790294eb1ddf202cea53139e02867068f15": "SwapCompleted(address,address,uint256,address,uint256)",
     "0x7d76860f120f877ecdc289aa48a7ccc6d0782d9fc59f154c29bc262b7f8308cc": "Trade(address,address,uint256,address,address[],uint256)",
+    "0x7f743fb741e07b0c4daeb2af54fb3ebfa2bdb31d9913a0e555661c870411aae5": "onTokenPurchase(address,uint256,uint256)",
     "0x819e390338feffe95e2de57172d6faf337853dfd15c7a09a32d76f7fd2443875": "LogTrade(uint256,address,uint256,address)",
     "0x823eaf01002d7353fbcadb2ea3305cc46fa35d799cb0914846d185ac06f8ad05": "Swap(address,uint256,address,uint256,address,int256,uint32)",
     "0x829000a5bc6a12d46e30cdcecd7c56b1efd88f6d7d059da6734a04f3764557c4": "Swap(address,address,int256,int256,uint256,uint256)",
     "0x829fa99d94dc4636925b38632e625736a614c154d55006b7ab6bea979c210c32": "RfqOrderFilled(bytes32,address,address,address,address,uint128,uint128,bytes32)",
+    "0x8516c3adf928cb32a9aa21bf2bb26f7859a3b94851e3910802fb5d66d579472e": "unknown signature: sell order fill",
     "0x85ce809fd9fd62b920fadc9d3a3a8e642d3969bf635276bfbdde866acce409fc": "PartnerSwap(bytes2)",
     "0x8619026a40d38bedb4002fe511cea4bc4a9b336710efe8f21a61869a7ee0f02a": "Swap(address,address,address,uint256,uint256,(uint8,address,address,address,uint24,int24,address,bytes,address,bytes32)[])",
     "0x86c49b5d8577da08444947f1427d23ef191cfabf2c0788f93324d79e926a9302": "Swapped(address,address,address,uint256,uint256,uint256,uint256,uint256,address)",
@@ -124,6 +131,7 @@ UNLISTED_SWAP_EVENTS = {
     "0x95f3b01351225fea0e69a46f68b164c9dea10284f12cd4a907ce66510ab7af6a": "TokensTraded(address,address,address,uint256,uint256,uint128,bool)",
     "0x9734819749a91fc3be03ea83205f924ee08479bd3f0da48efc91d94d050cac1e": "Swap(address,address,uint256,uint256,uint256)",
     "0x974dd0442e0b8c00fdbaae504edea1412d63bc110294a98b3c61ddcd0e703aa8": "Swapped2(bytes16,address,uint256,address,address,address,address,uint256,uint256,uint256)",
+    "0x990dd855e967f56a5925c6726687ffd2de6724bc344f9db935614fca6324efaa": "OrderChanged(uint256)",
     "0x9cc2048b8af5eadff75759a3169b369efc538fb79c760fd396a4b355410b41b7": "Swapped(address,address,address,address,uint256,uint256,uint256,string)",
     "0x9f1d00aae6343e4c7249c1b2a238d90e17da251781cc060e008a0dcf7ee0e725": "Swap(uint256,uint256,address,address,address,address,uint256,uint256)",
     "0xa078c4190abe07940190effc1846be0ccf03ad6007bc9e93f9697d0b460befbb": "Swapped(address,address,uint256,uint256)",
@@ -133,6 +141,7 @@ UNLISTED_SWAP_EVENTS = {
     "0xa63851895866e73313fe3ef2a75ab8033662af2a14c01fbdbd58f1aed74147c5": "Trade(bytes32,address,address,bool,uint256,uint256,uint256,bytes32)",
     "0xa6fee24309b1d83d9ec7b9e4dbb73c6f882746efbfb26db7b7d9e9f2fb6dc95a": "Exchange(address,address,address,uint256,uint256)",
     "0xa7af274f8a73533f233e84d6fd899cdf6ea2c7dadb9677b1a70df36b8b995640": "Swap(uint256,uint256,address,address)",
+    "0xa87209547febc7e6fb5cd8b2ee317f455b74479111c965d9f587bc032b22bc4f": "unknown signature: token order fill",
     "0xa8c80c670e65bf3f53150986cf42e1c2936c1350e185336e8aacd9500620d985": "Exchange(address,address,uint256,uint256,uint256,uint256)",
     "0xa925d85e91667384ad6376980d44ec8144602cf51f816d2ab5d31bd2e4f33d7c": "Exchange(address,address)",
     "0xa930da1d3f27a25892307dd59cec52dd9b881661a0f20364757f83a0da2f6873": "SwappedToVUsd(address,address,uint256,uint256,uint256)",

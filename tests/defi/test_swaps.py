@@ -1911,3 +1911,29 @@ def test_a_tron_pool_buys_a_reward_token_for_the_buyer():
     assert (swap.fromAddress, swap.toAddress) == (user, user)
     assert (swap.fromAsset, swap.fromAmount) == ("native", 999999996)
     assert (swap.toAsset, swap.toAmount) == (USDT_TRX, 24835732)
+
+
+def test_a_swapx_pool_pays_trx_for_a_token():
+    """A token for TRX at a SwapX (BNKRSWAP) pool on Tron (tx
+    0xa1823f9a81f8a0abcd2b1c65641a54f0872958cf4a550cc0dae35bd946f5b764). The
+    pool logs onTrxPurchase, which log_signatures does not know, so the tx had
+    no swap."""
+    user = "0xb3f3fba567a5efeaa08a2e974acd6f96c4bc54a8"
+    pool = "0x0bf515389a27ba991f09f92cd1bd1b85ad8aade1"
+    token = "0x67da83cfc7d0a1894bb52d7fb12ac8f536b0716f"
+    logs = [
+        transfer(55, token, user, pool, 56082937),
+        raw_log(
+            56,
+            pool,
+            "onTrxPurchase(address,uint256,uint256)",
+            topics=(user, f"0x{56082937:064x}", f"0x{106612130:064x}"),
+        ),
+    ]
+    traces = [call(None, user, pool), call(77, pool, user, 106612130)]
+
+    [swap] = detect(logs, traces, network="trx")
+
+    assert (swap.fromAddress, swap.toAddress) == (user, user)
+    assert (swap.fromAsset, swap.fromAmount) == (token, 56082937)
+    assert (swap.toAsset, swap.toAmount) == ("native", 106612130)
