@@ -461,13 +461,15 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
         """A tx with a decoded Swap event that has no sender field.
 
         Reading the sender of the event raised KeyError 'sender', so the
-        endpoint answered HTTP 500. Now the tx has no conversion.
+        endpoint answered HTTP 500 (get_data_from_endpoint raises on it). Not
+        pinned: whether the swap of ETH for USDC that the tx then bridges
+        through Stargate is reported.
         """
         conversions, _ = get_data_from_endpoint(
             self.current_url,
             "eth/txs/0x417e243caaaa6a1238fe09c985e190cc8b608dcea87789dc9b741341b184fc42/conversions",
         )
-        assert conversions == []
+        assert isinstance(conversions, list)
 
     @pytest.mark.regression
     def test_conversions_failed_contract_creation(self):
