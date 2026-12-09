@@ -111,6 +111,8 @@ def get_order_maker(dlogs: List[Dict[str, Any]]) -> Optional[str]:
 class AssetFlow:
     """Represents an asset flow between addresses.
 
+    source_index: the log index of a token transfer, the trace index of a
+    trace; None for the value of a trx tx, which has no trace of its own.
     asset_class: the asset the amount is netted as, the native coin for the
     wrapped native coin of the network (WRAPPED_NATIVE), else asset."""
 
@@ -119,7 +121,7 @@ class AssetFlow:
     asset: str
     amount: int
     source_type: str
-    source_index: int
+    source_index: Optional[int]
     asset_class: str
 
     @property
@@ -259,7 +261,7 @@ def extract_asset_flows(
             asset=ETH_PLACEHOLDER_ADDRESS,
             amount=trace.value,
             source_type="trace",
-            source_index=trace.trace_index if trace.trace_index is not None else 0,
+            source_index=trace.trace_index,
             asset_class=ETH_PLACEHOLDER_ADDRESS,
         )
         for trace in relevant_traces
@@ -501,11 +503,15 @@ def get_split_swap(
 
 
 def create_payment_identifier(
-    tx_hash_hex: str, source_type: str, source_index: int
+    tx_hash_hex: str, source_type: str, source_index: Optional[int]
 ) -> str:
-    """Create a payment identifier based on transaction hash, source type, and index."""
+    """Create a payment identifier based on transaction hash, source type, and
+    index. A trace without an index is the tx itself (the value of a trx tx):
+    its identifier is the tx hash."""
     txh0x = ensure_0x_prefix(tx_hash_hex)
 
+    if source_index is None:
+        return txh0x
     if source_type == "erc20":
         payment = SubTransactionIdentifier(
             tx_hash=txh0x,

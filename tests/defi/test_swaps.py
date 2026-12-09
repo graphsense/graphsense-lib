@@ -1832,6 +1832,12 @@ def test_a_trx_swap_sends_the_bought_token_to_another_address():
     assert (swap.fromAddress, swap.toAddress) == (user, receiver)
     assert (swap.fromAsset, swap.fromAmount) == ("native", 2162646)
     assert (swap.toAsset, swap.toAmount) == (USDT_TRX, 645100)
+    # the TRX the tx pays is the tx itself: a trx tx has no trace of its own,
+    # and _I0 would name the first trace of the block
+    assert (swap.fromPayment, swap.toPayment) == (
+        "0x" + "ab" * 32,
+        "0x" + "ab" * 32 + "_T65",
+    )
 
 
 def test_a_justswap_exchange_pays_trx_for_a_token():
