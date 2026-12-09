@@ -1865,3 +1865,49 @@ def test_a_justswap_exchange_pays_trx_for_a_token():
     assert (swap.fromAddress, swap.toAddress) == (user, user)
     assert (swap.fromAsset, swap.fromAmount) == (token, 1000000)
     assert (swap.toAsset, swap.toAmount) == ("native", 3082790)
+
+
+def test_a_tron_pool_buys_a_reward_token_for_the_buyer():
+    """TRX for USDT at a pool contract on Tron (tx
+    0x920610dd0784549a1032919b7affb7ec168f81da3ad43ac28a939f8d22132438).
+    The pool keeps 9 TRX as a fee and spends 1 TRX of it at a second pool
+    on a reward token for the buyer. Both pools log a TokenPurchase with
+    five arguments, which log_signatures does not know, so the tx had no
+    swap. The reward is no second bought asset: the buyer swaps with the
+    pool it paid (get_legs)."""
+    user = "0x00f061315b175da0c583a3220642cdc310b76d2a"
+    pool = "0xfa18f5262327fad5b2fa319dc0119cf4c370e3f6"
+    reward_pool = "0x7bd2ea6bdcd8f2a6e3593f28683d79d5d451a69c"
+    reward = "0x15ac2ac5e7e512d1a8f5b982fadd0a0a4a28e14e"
+    fee_receiver = "0x599d6d8430a035b3f19b2070f1da460279b990fa"
+
+    def purchase(log_index, emitter, tokens, trx, fee):
+        return raw_log(
+            log_index,
+            emitter,
+            "TokenPurchase(address,uint256,uint256,uint256,uint256)",
+            topics=(user, f"0x{tokens:064x}", f"0x{trx:064x}"),
+            types=("uint256", "uint256"),
+            values=(0, fee),
+        )
+
+    logs = [
+        transfer(24, reward, reward_pool, user, 832946),
+        purchase(27, reward_pool, 832946, 1000000, 10000),
+        transfer(28, USDT_TRX, pool, user, 24835732),
+        purchase(31, pool, 24835732, 1000000000, 9000000),
+    ]
+    traces = [
+        call(None, user, pool, 1000000000),
+        call(16, pool, reward_pool, 1000000),
+        call(18, reward_pool, user, 1),
+        call(20, reward_pool, fee_receiver, 10000),
+        call(23, pool, user, 4),
+        call(25, pool, fee_receiver, 9000000),
+    ]
+
+    [swap] = detect(logs, traces, network="trx")
+
+    assert (swap.fromAddress, swap.toAddress) == (user, user)
+    assert (swap.fromAsset, swap.fromAmount) == ("native", 999999996)
+    assert (swap.toAsset, swap.toAmount) == (USDT_TRX, 24835732)
