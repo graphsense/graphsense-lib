@@ -1832,3 +1832,30 @@ def test_a_trx_swap_sends_the_bought_token_to_another_address():
     assert (swap.fromAddress, swap.toAddress) == (user, receiver)
     assert (swap.fromAsset, swap.fromAmount) == ("native", 2162646)
     assert (swap.toAsset, swap.toAmount) == (USDT_TRX, 645100)
+
+
+def test_a_justswap_exchange_pays_trx_for_a_token():
+    """A token for TRX at a JustSwap (SunSwap v1) exchange (tx
+    0xf592da5390d10db1c456b51b378557aeb4305c4e9642cabd101f5162478ad76f).
+    Its TrxPurchase event, the EthPurchase of Uniswap v1 renamed, is not in
+    log_signatures, so the tx had no swap. The exchange pays the TRX in a
+    trace."""
+    user = "0xf69b9e59d15a07dd89c6daa56569ea88bac091a5"
+    exchange = "0xb0ce0bbf95323b5dad05ce82accc41d206268f02"
+    token = "0xf5f71179ddf6329a02fb1b4736e5a3ceaf8e7a85"
+    logs = [
+        transfer(16, token, user, exchange, 1000000),
+        raw_log(
+            17,
+            exchange,
+            "TrxPurchase(address,uint256,uint256)",
+            topics=(user, f"0x{1000000:064x}", f"0x{3082790:064x}"),
+        ),
+    ]
+    traces = [call(None, user, exchange), call(24, exchange, user, 3082790, None)]
+
+    [swap] = detect(logs, traces, network="trx")
+
+    assert (swap.fromAddress, swap.toAddress) == (user, user)
+    assert (swap.fromAsset, swap.fromAmount) == (token, 1000000)
+    assert (swap.toAsset, swap.toAmount) == ("native", 3082790)
