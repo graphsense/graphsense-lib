@@ -448,13 +448,18 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
         ETH and gets ETH, in two transfers each.
 
         Amounts are summed only for a swap between two different assets, so
-        this tx stays without a conversion.
+        the sender has no conversion. The only swap in the tx is the one of the
+        1inch order maker that the bot fills: a token for WETH.
         """
-        conversions, _ = get_data_from_endpoint(
-            self.current_url,
-            "eth/txs/0xcb51cc795fccee5df8468c88475be47dda46ba014c4d649a2ecd44d39d5876f2/conversions",
+        self.assert_dex_swap(
+            "0xcb51cc795fccee5df8468c88475be47dda46ba014c4d649a2ecd44d39d5876f2",
+            swapper="0xfbd86e3ae673f1466d01cbd2d42c2b582c3b30a3",
+            sold=(
+                "0xb3fcdfb6db85847619e3dc20084faba152ffeafa",
+                12370946454849782151684,
+            ),
+            bought=("0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", 5264232533978631),
         )
-        assert conversions == []
 
     @pytest.mark.regression
     def test_conversions_swap_event_without_sender(self):
