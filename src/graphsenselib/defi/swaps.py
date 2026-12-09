@@ -516,6 +516,26 @@ def get_legs(
     return legs
 
 
+def drop_cycle_hops(
+    legs: List[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]],
+    given: Dict[str, NetAmount],
+    got: Dict[str, NetAmount],
+) -> List[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
+    """legs (see get_legs) without the hops of a cycle: a leg whose bought
+    asset the other legs trade back into its paid asset, and that pays or
+    buys an asset the address did not keep (given or got, and not passed on,
+    see NetAmount.passed_on). E.g. of the arbitrage WETH -> A -> B -> WETH
+    all three legs are hops: the address keeps only its profit in WETH."""
+    kept = {cls for cls, amount in {**given, **got}.items() if not amount.passed_on()}
+    trades = nx.DiGraph([(paid, bought) for (paid, _), (bought, _) in legs])
+    swap_legs = []
+    for leg in legs:
+        (paid, _), (bought, _) = leg
+        if {paid, bought} <= kept or not nx.has_path(trades, bought, paid):
+            swap_legs.append(leg)
+    return swap_legs
+
+
 def get_swaps_from_flows(
     all_asset_flows: List[AssetFlow],
     transfer_asset_flows: List[AssetFlow],
@@ -539,7 +559,9 @@ def get_swaps_from_flows(
     or a trading contract that swaps for itself) and the senders of the
     flows, in this order. One that
     paid and got several assets swaps at each counterparty it paid one asset
-    and got another from (get_legs), a swap each. A venue (venues: the
+    and got another from (get_legs), a swap each, but for the hops of a cycle
+    (drop_cycle_hops); if all are hops, it made an arbitrage and the tx has
+    no swap. A venue (venues: the
     addresses that emit the swap events) or a token contract is never the
     swapper: a pool pays out first, a token contract can sell its fees in the
     tx. Nor is a contract that only passes assets on, keeping no more than
@@ -577,9 +599,14 @@ def get_swaps_from_flows(
                 break
             given, got = get_trade_amounts(address, tx_flows, venues)
             legs = get_legs(address, tx_flows) if given and got else []
-            if legs:
-                trades = [(address, address, *leg) for leg in legs]
-                break
+            if not legs:
+                continue
+            swap_legs = drop_cycle_hops(legs, given, got)
+            if not swap_legs:
+                logger.warning(f"Arbitrage, all trades are hops of a cycle, {tx_hash}")
+                return []
+            trades = [(address, address, *leg) for leg in swap_legs]
+            break
         if not trades:
             split = get_split_swap(
                 [trace0.from_address, trace0.to_address],

@@ -1739,3 +1739,44 @@ def test_a_bot_that_buys_several_tokens_swaps_at_each_pool():
         (BOT, 200, TOKEN_B, 2000),
         (BOT, 300, token_d, 3000),
     ]
+
+
+def test_the_trades_of_a_cyclic_arbitrage_are_no_swaps():
+    """A bot trades WETH for a token at one pool and the token back for more
+    WETH at another, one unit of the token short (as in tx
+    0x8c6697cf1c84ef604471751fd36eabc20abdb79661c8c98bb86d2381d7494618). It
+    keeps only its profit in WETH: the trades are the hops of a cycle, an
+    arbitrage, no swap."""
+    logs = [
+        transfer(10, WETH, BOT, POOL, 1000),
+        transfer(11, TOKEN_A, POOL, BOT, 10**6),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, TOKEN_A, BOT, POOL_2, 10**6 + 1),
+        transfer(14, WETH, POOL_2, BOT, 1010),
+        uniswap_v2_swap(15, POOL_2, BOT, BOT),
+    ]
+
+    assert detect(logs, [call(0, FILLER_EOA, BOT)]) == []
+
+
+def test_a_trade_off_the_cycle_of_an_arbitrage_is_a_swap():
+    """Next to the arbitrage WETH -> token A -> WETH, the bot buys token B
+    with WETH at a third pool and keeps it: that trade is a swap, the hops
+    of the cycle are not."""
+    pool_3 = "0x" + "c3" * 20
+    logs = [
+        transfer(10, WETH, BOT, POOL, 1000),
+        transfer(11, TOKEN_A, POOL, BOT, 10**6),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, TOKEN_A, BOT, POOL_2, 10**6 + 1),
+        transfer(14, WETH, POOL_2, BOT, 1010),
+        uniswap_v2_swap(15, POOL_2, BOT, BOT),
+        transfer(16, WETH, BOT, pool_3, 300),
+        transfer(17, TOKEN_B, pool_3, BOT, 3000),
+        uniswap_v2_swap(18, pool_3, BOT, BOT),
+    ]
+
+    [swap] = detect(logs, [call(0, FILLER_EOA, BOT)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (BOT, WETH, 300)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 3000)
