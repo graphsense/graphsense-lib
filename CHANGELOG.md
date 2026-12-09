@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [Unreleased]
+
+### Library
+
+#### Added
+- **Every Unix timestamp in an MCP tool result has a readable UTC date next to it.** `"timestamp": 1791482279` is followed by `"timestamp_utc": "2026-10-08T17:57:59Z"`. The same holds for `before_timestamp`, `after_timestamp`, `timestamp_min`, `timestamp_max`, `first_usage`, `last_usage` and `lastmod`, at any depth. Models that converted the numbers themselves got some dates wrong by one day. The integers stay, and the server instructions tell the model to quote the `_utc` value. MCP only: the REST API and the output schemas of the MCP tools are unchanged. See `src/graphsenselib/mcp/README.md`, "Response shape conventions".
+
 ## [2.24.1] - 2026-12-07
 
 Fixes a hang of `tagpack-tool sync` and of other commands that run a worker pool. The API version stays 2.22.0 (no OpenAPI change, no new Python client).

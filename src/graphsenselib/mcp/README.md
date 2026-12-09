@@ -98,6 +98,22 @@ Typical savings: ~40% of the response body for address / tx lookups
 where most fields are value conversions. fastmcp already serializes
 dicts to compact JSON (no whitespace), so that lever is free.
 
+Every tool result, generated or consolidated, also gets a readable date
+next to each Unix timestamp: `"timestamp": 1791482279` is followed by
+`"timestamp_utc": "2026-10-08T17:57:59Z"` (ISO 8601, UTC, second
+precision). Models that convert epoch seconds themselves get some dates
+wrong, in our tests always by one day; with the string next to it they
+quote it. The integer stays. `UtcTimestampsMiddleware` (`timestamps.py`) does this for an
+explicit allowlist of keys at any depth: `timestamp`, `before_timestamp`,
+`after_timestamp`, `timestamp_min`, `timestamp_max`, `first_usage`,
+`last_usage`, `lastmod`. Heights, `locktime` and `request_timestamp`
+(already a string) are left alone. An error result passes unchanged, and
+so does a result whose text is not the plain JSON of its structured
+content: `build_pathfinder_file`, or a function tool that returns a bare
+list (none does today; return a dict). `tests/mcp/test_timestamps.py` fails when the REST spec gains a
+time-like integer that is in neither the allowlist nor its list of
+non-timestamps.
+
 ## The 18-tool surface (19 when `search_neighbors` is configured)
 
 ### Orientation (5)
