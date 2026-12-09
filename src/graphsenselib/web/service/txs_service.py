@@ -202,7 +202,41 @@ async def get_tx_conversions(
         if not any(row is pair for pair in paired)
         and _is_fill_here(row, result, currency, identifier)
     ]
-    return local + kept + paired + fills
+    return _routes_beside_swaps(local + kept + paired + fills, result.swap_transfers)
+
+
+def _routes_beside_swaps(
+    rows: list[ExternalConversion], named: frozenset[str]
+) -> list[ExternalConversion]:
+    """`rows` with each bridge row's routes cut where a swap of the tx names
+    one of their transfers, as the backend cuts its own (D-41): `from_route`
+    keeps what comes after the last such transfer, `to_route` what comes
+    before the first. The swaps are ours and the routes the backend's, so the
+    backend could not cut them against each other. `named` holds every swap
+    of the tx, so a request for one leg gets the route the tx gets."""
+    if not named:
+        return rows
+    return [
+        _cut_routes(row, named) if row.conversion_type == "bridge_tx" else row
+        for row in rows
+    ]
+
+
+def _cut_routes(row: ExternalConversion, named: frozenset[str]) -> ExternalConversion:
+    source = row.from_route or []
+    after = max(
+        (i + 1 for i, hop in enumerate(source) if hop.lower() in named), default=0
+    )
+    onward = row.to_route or []
+    before = next(
+        (i for i, hop in enumerate(onward) if hop.lower() in named), len(onward)
+    )
+    return row.model_copy(
+        update={
+            "from_route": source[after:] or None,
+            "to_route": onward[:before] or None,
+        }
+    )
 
 
 def _is_fill_here(row: ExternalConversion, result, currency: str, identifier) -> bool:
@@ -281,7 +315,8 @@ def _with_reason(
 ) -> ExternalConversion:
     """`half`, with what the backend's half of the same leg adds to it: its
     partial_reason, its transfer id where ours has none (Circle assigns a
-    CCTP V2 burn's nonce off chain, so only the backend can name it), and the
+    CCTP V2 burn's nonce off chain, so only the backend can name it), its
+    from_route/to_route (ours never has them: we never compute them), and the
     other chain's name where ours says "unknown" (the backend names chains
     neither of us serves: solana, linea)."""
     for row in unpaired:
@@ -290,6 +325,8 @@ def _with_reason(
                 update={
                     "partial_reason": row.partial_reason,
                     "transfer_id": half.transfer_id or row.transfer_id,
+                    "from_route": row.from_route,
+                    "to_route": row.to_route,
                     **{
                         f"{side}_network": getattr(row, f"{side}_network")
                         for side in ("from", "to")

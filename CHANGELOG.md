@@ -12,6 +12,11 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+### Web API + Python client
+
+#### Added
+- **Bridge rows name the transfers around their legs: `from_route`, `to_route`.** Two optional fields on the `bridge_tx` rows of `ExternalConversion` (`GET /{currency}/txs/{tx}/conversions`), each a list of transfer ids in the format of `from_asset_transfer` (`<tx_hash>_T<n>`), in flow order. `from_route` lists the source tx's token transfers that carried the bridged asset through router or executor contracts to the source leg's payer, back as far as each payer had one funder that passed on what it got; its first sender is the user only when the route reaches the tx's sender, and most routes stop earlier, at a contract or another account; `to_route` lists the destination tx's token transfers that carry the paid asset onward from the destination leg's payee. Only an external backend sets them: gs-rest passes them on for the rows it pairs, and a local half row takes the route of the backend's half of the same leg. Rows gs-rest computes itself (THORChain, Symbiosis, local halves) have none. A route never repeats a transfer that a `dex_swap` row of the same answer names: gs-rest cuts the backend's route against its own swap rows, `from_route` after the swap's last named transfer, `to_route` before its first. Absent when empty.
+
 ### Library
 
 #### Added
