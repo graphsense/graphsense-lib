@@ -12,7 +12,11 @@ except ImportError:
     )
 from graphsenselib.utils.logging import logger
 
-from graphsenselib.utils.accountmodel import ensure_0x_prefix, normalize_asset
+from graphsenselib.utils.accountmodel import (
+    NULL_ADDRESS,
+    ensure_0x_prefix,
+    normalize_asset,
+)
 from graphsenselib.utils.transactions import (
     SubTransactionIdentifier,
     SubTransactionType,
@@ -249,8 +253,6 @@ def extract_asset_flows(
     )
 
 
-ZERO_ADDRESS = "0x" + "00" * 20
-
 # Less ether than this (0.00001) pays for no swap: a sender pays a bot such
 # amounts to call it.
 DUST_WEI = 10**13
@@ -350,7 +352,7 @@ def get_traded_assets(address: str, tx_flows: TxFlows, venues: frozenset) -> set
         and (
             flow.to_address.lower() in tx_flows.payers
             or flow.to_address.lower() in venues
-            or flow.to_address.lower() == ZERO_ADDRESS
+            or flow.to_address.lower() == NULL_ADDRESS
         )
     }
 
@@ -578,7 +580,7 @@ def get_swaps_from_flows(
     )  # this means the trace is the first trace of the tx
     tx_hash = logs_raw[0]["tx_hash"].hex()
 
-    not_swappers = venues | {flow.asset for flow in all_asset_flows} | {ZERO_ADDRESS}
+    not_swappers = venues | {flow.asset for flow in all_asset_flows} | {NULL_ADDRESS}
     tx_flows = TxFlows(all_asset_flows)
     trades = []  # (swapper, receiver, paid, bought)
     if swapper is not None:
@@ -625,12 +627,12 @@ def get_swaps_from_flows(
     minted = {
         asset_class(flow.asset)
         for flow in transfer_asset_flows
-        if flow.from_address.lower() == ZERO_ADDRESS
+        if flow.from_address.lower() == NULL_ADDRESS
     }
     burned = {
         asset_class(flow.asset)
         for flow in transfer_asset_flows
-        if flow.to_address.lower() == ZERO_ADDRESS
+        if flow.to_address.lower() == NULL_ADDRESS
     }
     swaps = []
     for from_address, to_address, (paid_asset, paid), (bought_asset, bought) in trades:
@@ -663,46 +665,6 @@ def get_swaps_from_flows(
             )
         )
     return swaps
-
-
-# def handle_order_record_swap(
-#    dlogs: List[Dict[str, Any]], logs_raw: List[Dict[str, Any]]
-# ) -> ExternalSwap:
-#    """Handle OrderRecord type swaps."""
-#    relevant_logs = [dlog for dlog in dlogs if dlog["name"] == "OrderRecord"]
-#    relevant_logs_i = [
-#        i for i, dlog in enumerate(dlogs) if dlog["name"] == "OrderRecord"
-#    ]
-#    assert len(relevant_logs) == 1, "Expected exactly one OrderRecord log"
-#    dlog = relevant_logs[0]
-#    log_raw = logs_raw[relevant_logs_i[0]]
-#
-#    # todo maybe not optimal - this is now just the log of the OrderRecord
-#    # and not of the transfers
-#    fromPayment = SubTransactionIdentifier(
-#        tx_hash=ensure_0x_prefix(log_raw["tx_hash"].hex()),
-#        tx_type=SubTransactionType.ERC20,
-#        sub_index=int(log_raw["log_index"]),
-#    ).to_string()
-#
-#    params = dlog["parameters"]
-#
-#    fromAmount = params["fromAmount"]
-#    toAmount = params["toAmount"]
-#    fromAsset = params["fromToken"]
-#    toAsset = params["toToken"]
-#    sender = params["sender"]
-#
-#    return ExternalSwap(
-#        fromAddress=sender,
-#        toAddress=sender,
-#        fromAsset=normalize_asset(fromAsset),
-#        toAsset=normalize_asset(toAsset),
-#        fromAmount=fromAmount,
-#        toAmount=toAmount,
-#        fromPayment=fromPayment,
-#        toPayment=fromPayment,
-#    )
 
 
 def visualize_graph(
@@ -819,9 +781,8 @@ def handle_general_swap(
     ) = extract_asset_flows(dlogs, logs_raw, traces)
 
     all_asset_flows = (
-        []
-        + transfer_asset_flows
-        + traces_asset_flows  # might not need it if we track withdrawals and deposits
+        transfer_asset_flows
+        + traces_asset_flows
         + withdrawal_asset_flows
         + deposit_asset_flows
     )
@@ -1029,7 +990,6 @@ def get_swap_from_decoded_logs(
     """
     Main function to extract swap information from decoded logs.
 
-    This function has been refactored to use modular components for better maintainability.
     cow_protocol: detect the orders of CoW Protocol settlements (see
     handle_cow_settlement); False ignores settlements.
     unlisted_swap_venues: the emitters of swap events that log_signatures
@@ -1051,11 +1011,8 @@ def get_swap_from_decoded_logs(
     if strategy == SwapStrategy.UNKNOWN and unlisted_swap_venues:
         strategy = SwapStrategy.SWAP
 
-    # if strategy == SwapStrategy.IGNORE:
     swaps = []
 
-    # if strategy == SwapStrategy.ORDER_RECORD:
-    #    swaps += [handle_order_record_swap(dlogs, logs_raw)]
     if strategy == SwapStrategy.SWAP:
         swapper = get_named_swapper(dlogs, parsed_input)
         order_maker = get_order_maker(dlogs)
