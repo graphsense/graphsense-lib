@@ -541,16 +541,16 @@ def get_swaps_from_flows(
     transfer_asset_flows: List[AssetFlow],
     traces: List[Trace],
     logs_raw: List[Dict[str, Any]],
+    venues: frozenset,
+    swap_venues: frozenset,
     swapper: Optional[str] = None,
-    venues: frozenset = frozenset(),
     order_maker: Optional[str] = None,
-    swap_venues: Optional[frozenset] = None,
 ) -> List[ExternalSwap]:
     """The swaps in a tx whose asset flows are all_asset_flows.
 
     swap_venues: the venues that pay out swaps, those that emit swap events
-    or are known by address (venues if None); a venue marked only by a venue
-    event, e.g. a bridge, pays out no bought asset (see get_split_swap).
+    or are known by address; a venue marked only by a venue event (the rest
+    of venues), e.g. a bridge, pays out no bought asset (see get_split_swap).
 
     swapper: the address that swaps, when the tx names it (get_named_swapper).
     Otherwise it is the first that swapped (see get_swap_amounts) of the
@@ -613,7 +613,7 @@ def get_swaps_from_flows(
                 tx_flows,
                 venues,
                 not_swappers,
-                venues if swap_venues is None else swap_venues,
+                swap_venues,
             )
             if split is None:
                 logger.warning(f"No address paid one asset for another, {tx_hash}")
@@ -830,7 +830,7 @@ def handle_general_swap(
         return []
     swap_venues = (
         unlisted_swap_venues
-        | (other_venues & VENUE_ADDRESSES)
+        | VENUE_ADDRESSES
         | frozenset(
             dlog["address"].lower()
             for dlog in dlogs
@@ -856,10 +856,10 @@ def handle_general_swap(
         transfer_asset_flows,
         traces,
         logs_raw,
-        swapper=swapper,
         venues=swap_venues | other_venues,
-        order_maker=order_maker,
         swap_venues=swap_venues,
+        swapper=swapper,
+        order_maker=order_maker,
     )
 
 
@@ -1008,9 +1008,9 @@ def get_unlisted_swap_venues(logs_raw: List[Dict[str, Any]]) -> frozenset:
 
 
 def get_other_venues(logs_raw: List[Dict[str, Any]]) -> frozenset:
-    """The venues among a tx's raw logs that emit no swap event: those that
-    emit one of VENUE_EVENTS, and VENUE_ADDRESSES."""
-    return emitters_of(logs_raw, VENUE_EVENTS) | VENUE_ADDRESSES
+    """The addresses that emit one of VENUE_EVENTS among a tx's raw logs:
+    venues that emit no swap event."""
+    return emitters_of(logs_raw, VENUE_EVENTS)
 
 
 def get_swap_from_decoded_logs(

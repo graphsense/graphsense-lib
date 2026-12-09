@@ -1,10 +1,15 @@
 """What marks the venues of swaps (pools, vaults, settlement contracts) that
-log_signatures does not know: only topic0 and signature of these events
-are known.
+log_signatures does not decode as swap venues: topic0 and signature of
+their events, or their address.
 
-UNLISTED_SWAP_EVENTS: swap events. A tx that emits one is detected as a
-swap from its asset flows (defi.swaps.get_swap_from_decoded_logs), and the
-address that emits it is a venue of the swap, never the swapper.
+UNLISTED_SWAP_EVENTS: swap events that log_signatures does not know. A tx
+that emits one is detected as a swap from its asset flows
+(defi.swaps.get_swap_from_decoded_logs), and the address that emits it is a
+venue of the swap, never the swapper.
+
+VENUE_EVENTS: events that mark a venue but no swap tx (one of them,
+TokensSent, log_signatures also decodes). VENUE_ADDRESSES: venues known by
+address only.
 
 Found by event name in a signature database (openchain.xyz) over a uniform
 sample of 102,934 Ethereum txs, and kept where marking such txs as swap txs

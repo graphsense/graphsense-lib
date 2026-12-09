@@ -1294,7 +1294,7 @@ def test_a_pool_that_emits_only_a_venue_event_is_never_the_swapper():
     [swap] = detect(logs, [call(0, FILLER_EOA, BOT)])
 
     assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (OWNER, TOKEN_A, TOKEN_B)
-    assert get_other_venues(logs) >= {POOL}
+    assert get_other_venues(logs) == {POOL}
 
 
 EKUBO_CORE = "0xe0e0e08a6a4b9dc7bd67bcb7aade5cf48157d444"
