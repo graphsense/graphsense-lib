@@ -21,6 +21,7 @@ attribution tags and address clusters.
 ### Workflow
 - Unknown identifier: `search` first. Timestamps: `get_block_by_date`
   first.
+- Dates: quote the `*_utc` value; never convert Unix timestamps yourself.
 - Named counterparty ("did X send to Coinbase?"): `search` with
   `include_addresses=true`, then `list_txs_for(neighbor=…)`, before
   paging neighbors. Don't fetch every page unless asked.
