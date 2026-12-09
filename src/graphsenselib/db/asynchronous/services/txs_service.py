@@ -663,9 +663,14 @@ class TxsService:
         conversions_gslib = detected.conversions
 
         # A sub-tx identifier pointing to the root trace of the tx (trace_address == "")
-        # is semantically equivalent to the whole tx, so treat it as such.
+        # is semantically equivalent to the whole tx, so treat it as such. On
+        # trx every trace is an internal tx: the tx has no trace of its own
+        # (and its trace rows no trace_address).
         is_root_trace = False
-        if tx_obj.tx_type is SubTransactionType.InternalTx and is_eth_like(currency):
+        if (
+            tx_obj.tx_type is SubTransactionType.InternalTx
+            and currency.lower() == "eth"
+        ):
             raw_traces = await self.db.fetch_transaction_traces(currency, tx)
             for t in raw_traces:
                 if t.get("trace_index") == tx_obj.sub_index:
