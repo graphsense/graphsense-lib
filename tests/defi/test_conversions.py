@@ -56,8 +56,9 @@ class TestGetConversionsFromDbGather:
             return []
 
         def fake_swaps(
-            decoded_log_data, logs_raw_filtered, traces, visualize, **kwargs
+            network, decoded_log_data, logs_raw_filtered, traces, visualize, **kwargs
         ):
+            received["swap_network"] = network
             received["swap_traces"] = traces
             received["swap_kwargs"] = kwargs
             return []
@@ -88,6 +89,7 @@ class TestGetConversionsFromDbGather:
         # downstream bridge/swap extraction must see the *normalized* traces
         assert received["bridge_traces"] == normalized_traces_sentinel
         assert received["swap_traces"] == normalized_traces_sentinel
+        assert received["swap_network"] == "eth"
         # CoW Protocol settlements are detected unless turned off
         assert received["swap_kwargs"]["cow_protocol"] is True
         # no swap event outside log_signatures among the raw logs

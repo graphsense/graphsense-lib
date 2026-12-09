@@ -109,7 +109,10 @@ def get_order_maker(dlogs: List[Dict[str, Any]]) -> Optional[str]:
 
 @dataclass
 class AssetFlow:
-    """Represents an asset flow between addresses."""
+    """Represents an asset flow between addresses.
+
+    asset_class: the asset the amount is netted as, the native coin for the
+    wrapped native coin of the network (WRAPPED_NATIVE), else asset."""
 
     from_address: str
     to_address: str
@@ -117,6 +120,12 @@ class AssetFlow:
     amount: int
     source_type: str
     source_index: int
+    asset_class: str
+
+    @property
+    def is_wrapped_native(self) -> bool:
+        """The asset is the wrapped native coin of the network, e.g. WETH."""
+        return self.asset.lower() != self.asset_class
 
 
 def is_token_transfer(dlog: Dict[str, Any]) -> bool:
@@ -133,8 +142,15 @@ def extract_asset_flows(
     dlogs: List[Dict[str, Any]],
     logs_raw: List[Dict[str, Any]],
     traces: List[Trace],
+    wrapped_native: str,
 ) -> Tuple[List[AssetFlow], List[AssetFlow], List[AssetFlow], List[AssetFlow]]:
-    """Extract asset flows from transfers, withdrawals, deposits and traces."""
+    """Extract asset flows from transfers, withdrawals, deposits and traces.
+
+    wrapped_native: the wrapped native coin of the network
+    (WRAPPED_NATIVE), whose amounts are netted as the native coin."""
+
+    def netted_as(asset: str) -> str:
+        return ETH_PLACEHOLDER_ADDRESS if asset == wrapped_native else asset
 
     if len(dlogs) != len(logs_raw):
         logger.warning(
@@ -164,6 +180,7 @@ def extract_asset_flows(
             amount=dlog["parameters"]["value"],
             source_type="erc20",
             source_index=logs_by_dlog_index[i]["log_index"],
+            asset_class=netted_as(dlog["address"].lower()),
         )
         for i, dlog in enumerate(dlogs)
         if is_token_transfer(dlog)
@@ -194,6 +211,7 @@ def extract_asset_flows(
                 amount=amount,
                 source_type="erc20",
                 source_index=logs_by_dlog_index[dlog_index]["log_index"],
+                asset_class=netted_as(dlog["address"].lower()),
             )
         )
 
@@ -226,6 +244,7 @@ def extract_asset_flows(
                 amount=amount,
                 source_type="erc20",
                 source_index=logs_by_dlog_index[dlog_index]["log_index"],
+                asset_class=netted_as(dlog["address"].lower()),
             )
         )
 
@@ -241,6 +260,7 @@ def extract_asset_flows(
             amount=trace.value,
             source_type="trace",
             source_index=trace.trace_index if trace.trace_index is not None else 0,
+            asset_class=ETH_PLACEHOLDER_ADDRESS,
         )
         for trace in relevant_traces
     ]
@@ -253,23 +273,22 @@ def extract_asset_flows(
     )
 
 
-# Less ether than this (0.00001) pays for no swap: a sender pays a bot such
-# amounts to call it.
-DUST_WEI = 10**13
+# Less of the native coin than this pays for no swap: a sender pays a bot
+# such amounts to call it. 0.00001 ether, 0.1 TRX (1 TRX is 10**6 sun): about
+# the same value.
+NATIVE_DUST = {"eth": 10**13, "trx": 10**5}
 
 # A net amount below 1/PASSED_ON_DIVISOR of what an address got or paid of an
 # asset is no amount it paid or bought (see NetAmount.passed_on).
 PASSED_ON_DIVISOR = 1000
 
-# WETH on Ethereum. Wrapping or unwrapping ether is no swap: a swapper's
-# ether and WETH are netted as one asset.
-WRAPPED_ETHER = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
-
-
-def asset_class(asset: str) -> str:
-    """The asset an amount of asset is netted as (ether for WETH)."""
-    asset = asset.lower()
-    return ETH_PLACEHOLDER_ADDRESS if asset == WRAPPED_ETHER else asset
+# The wrapped native coin of a network: WETH, WTRX. Wrapping or unwrapping
+# the native coin is no swap: a swapper's native and wrapped coin are netted
+# as one asset.
+WRAPPED_NATIVE = {
+    "eth": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    "trx": "0x891cdb91d149f23b1a45d9c5ca78a88d0cb44c18",
+}
 
 
 @dataclass
@@ -325,7 +344,7 @@ def get_net_amounts(
         sender, receiver = flow.from_address.lower(), flow.to_address.lower()
         if sender == receiver or address not in (sender, receiver):
             continue
-        cls = asset_class(flow.asset)
+        cls = flow.asset_class
         biggest = biggest_out if sender == address else biggest_in
         net[cls] = net.get(cls, 0) + (
             flow.amount if receiver == address else -flow.amount
@@ -346,7 +365,7 @@ def get_traded_assets(address: str, tx_flows: TxFlows, venues: frozenset) -> set
     get_trade_amounts)."""
     address = address.lower()
     return {
-        asset_class(flow.asset)
+        flow.asset_class
         for flow in tx_flows.of(address)
         if flow.from_address.lower() == address
         and (
@@ -400,12 +419,14 @@ def get_split_swap(
     venues: frozenset,
     not_swappers: frozenset,
     swap_venues: frozenset,
+    native_dust: int,
 ) -> Optional[Tuple[str, str, Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
     """(payer, receiver, paid, bought) of a swap whose bought asset goes to
     another address than the payer's (swap and send, swap and bridge).
 
     The payer is the first of payers that only paid, one asset (see
-    get_trade_amounts), no side payment, no dust of ether (DUST_WEI) and not
+    get_trade_amounts), no side payment, no dust of the native coin (less
+    than native_dust, see NATIVE_DUST) and not
     an amount it passed on (NetAmount.passed_on); what it got it passed on.
 
     The receiver only got, an asset the payer did not pay that one of
@@ -425,7 +446,7 @@ def get_split_swap(
         kept = [amount for amount in got.values() if not amount.passed_on()]
         if len(given) == 1 and not kept:
             [paid] = given.items()
-            if paid[0] == ETH_PLACEHOLDER_ADDRESS and paid[1].amount < DUST_WEI:
+            if paid[0] == ETH_PLACEHOLDER_ADDRESS and paid[1].amount < native_dust:
                 continue  # e.g. the 1 wei a bot's sender pays the bot
             if paid[1].passed_on():
                 continue  # e.g. a bot left with a rounding error of a token
@@ -439,20 +460,22 @@ def get_split_swap(
     # builder; an asset it only passed on (the bought one) does not count
     paid_net, _ = get_net_amounts(payer, tx_flows.of(payer))
     paid_by_payer = {
-        (flow.to_address.lower(), asset_class(flow.asset))
+        (flow.to_address.lower(), flow.asset_class)
         for flow in tx_flows.of(payer)
-        if flow.from_address.lower() == payer and asset_class(flow.asset) in paid_net
+        if flow.from_address.lower() == payer and flow.asset_class in paid_net
     }
     paid_out_by_venues = {
-        asset_class(flow.asset)
+        flow.asset_class
         for flow in tx_flows.flows
         if flow.from_address.lower() in swap_venues
     }
     # a token contract that pays out (e.g. the ether a tax token sells its
     # tax for, to its marketing wallet) pays no swap; WETH pays unwrapped ether
-    tokens = {flow.asset.lower() for flow in tx_flows.flows} - venues - {WRAPPED_ETHER}
+    tokens = {
+        flow.asset.lower() for flow in tx_flows.flows if not flow.is_wrapped_native
+    } - venues
     got_from_tokens = {
-        (flow.to_address.lower(), asset_class(flow.asset))
+        (flow.to_address.lower(), flow.asset_class)
         for flow in tx_flows.flows
         if flow.from_address.lower() in tokens
     }
@@ -548,6 +571,7 @@ def get_swaps_from_flows(
     logs_raw: List[Dict[str, Any]],
     venues: frozenset,
     swap_venues: frozenset,
+    native_dust: int,
     swapper: Optional[str] = None,
     order_maker: Optional[str] = None,
 ) -> List[ExternalSwap]:
@@ -619,18 +643,19 @@ def get_swaps_from_flows(
                 venues,
                 not_swappers,
                 swap_venues,
+                native_dust,
             )
             if split is None:
                 logger.warning(f"No address paid one asset for another, {tx_hash}")
                 return []
             trades.append(split)
     minted = {
-        asset_class(flow.asset)
+        flow.asset_class
         for flow in transfer_asset_flows
         if flow.from_address.lower() == NULL_ADDRESS
     }
     burned = {
-        asset_class(flow.asset)
+        flow.asset_class
         for flow in transfer_asset_flows
         if flow.to_address.lower() == NULL_ADDRESS
     }
@@ -643,7 +668,10 @@ def get_swaps_from_flows(
             logger.warning(f"Swapper's asset is minted or burned, no swap, {tx_hash}")
             continue
         seller = bought.biggest.from_address.lower()
-        if seller == bought.biggest.asset.lower() != WRAPPED_ETHER:
+        if (
+            seller == bought.biggest.asset.lower()
+            and not bought.biggest.is_wrapped_native
+        ):
             # a sale by the issuer, e.g. a presale: the token contract hands
             # out its own token (WETH hands out the WETH it wraps)
             logger.warning(f"Token contract sold its own token, no swap, {tx_hash}")
@@ -756,6 +784,7 @@ def get_swap_edges(dlogs: List[Dict[str, Any]]) -> List[Tuple[str, str]]:
 
 
 def handle_general_swap(
+    network: str,
     dlogs: List[Dict[str, Any]],
     logs_raw: List[Dict[str, Any]],
     traces: List[Trace],
@@ -778,7 +807,7 @@ def handle_general_swap(
         withdrawal_asset_flows,
         deposit_asset_flows,
         traces_asset_flows,
-    ) = extract_asset_flows(dlogs, logs_raw, traces)
+    ) = extract_asset_flows(dlogs, logs_raw, traces, WRAPPED_NATIVE[network])
 
     all_asset_flows = (
         transfer_asset_flows
@@ -822,6 +851,7 @@ def handle_general_swap(
         logs_raw,
         venues=swap_venues | other_venues,
         swap_venues=swap_venues,
+        native_dust=NATIVE_DUST[network],
         swapper=swapper,
         order_maker=order_maker,
     )
@@ -978,6 +1008,7 @@ def get_other_venues(logs_raw: List[Dict[str, Any]]) -> frozenset:
 
 
 def get_swap_from_decoded_logs(
+    network: str,
     dlogs: List[Dict[str, Any]],
     logs_raw: List[Dict[str, Any]],
     traces: List[Trace],
@@ -1017,6 +1048,7 @@ def get_swap_from_decoded_logs(
         swapper = get_named_swapper(dlogs, parsed_input)
         order_maker = get_order_maker(dlogs)
         general_swaps = handle_general_swap(
+            network,
             dlogs,
             logs_raw,
             traces,
@@ -1030,6 +1062,7 @@ def get_swap_from_decoded_logs(
             # the address that the tx names did not swap in it: detect as for
             # a tx that names nobody
             general_swaps = handle_general_swap(
+                network,
                 dlogs,
                 logs_raw,
                 traces,

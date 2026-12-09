@@ -39,7 +39,9 @@ def load_fixture():
 
 def settle(logs_raw, traces=(), **kwargs):
     dlogs, raw = zip(*decode_logs_dict(logs_raw))
-    return get_swap_from_decoded_logs(list(dlogs), list(raw), list(traces), **kwargs)
+    return get_swap_from_decoded_logs(
+        "eth", list(dlogs), list(raw), list(traces), **kwargs
+    )
 
 
 def test_a_real_settlement_yields_the_order():
@@ -98,7 +100,7 @@ def settlement_event():
 
 def detect(dlogs, traces=()):
     raw = [{"tx_hash": TX_HASH, "log_index": i} for i in range(len(dlogs))]
-    return get_swap_from_decoded_logs(dlogs, raw, list(traces))
+    return get_swap_from_decoded_logs("eth", dlogs, raw, list(traces))
 
 
 USDC, DAI, WETH = "0xusdc", "0xdai", "0xweth"

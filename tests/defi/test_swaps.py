@@ -125,7 +125,7 @@ def test_1inch_eth_to_token_swap_is_detected_from_call_and_flows():
     )
 
     result = get_swap_from_decoded_logs(
-        dlogs, logs_raw, traces, transaction_input=transaction_input
+        "eth", dlogs, logs_raw, traces, transaction_input=transaction_input
     )
 
     assert len(result) == 1
@@ -201,10 +201,11 @@ def function_call(name, types, values):
     return selector + abi_encode(list(types), list(values))
 
 
-def detect(logs_raw, traces, transaction_input=None):
+def detect(logs_raw, traces, transaction_input=None, network="eth"):
     """As _conversions_from_logs calls the detection."""
     dlogs, raw = zip(*decode_logs_dict(logs_raw))
     return get_swap_from_decoded_logs(
+        network,
         list(dlogs),
         list(raw),
         traces,
@@ -845,7 +846,7 @@ def test_a_deposit_wraps_the_ether_paid_in(emitter, traces, wraps):
     logs = [weth_deposit(10, USER, 500, emitter)]
     dlogs, raw = zip(*decode_logs_dict(logs))
 
-    _, _, deposits, _ = extract_asset_flows(list(dlogs), list(raw), traces)
+    _, _, deposits, _ = extract_asset_flows(list(dlogs), list(raw), traces, WETH)
 
     assert [(d.from_address, d.to_address, d.amount) for d in deposits] == (
         [(emitter, USER, 500)] if wraps else []
@@ -864,7 +865,7 @@ def test_a_withdrawal_unwraps_the_ether_paid_out(traces, wraps):
     logs = [weth_withdrawal(10, USER, 500)]
     dlogs, raw = zip(*decode_logs_dict(logs))
 
-    _, withdrawals, _, _ = extract_asset_flows(list(dlogs), list(raw), traces)
+    _, withdrawals, _, _ = extract_asset_flows(list(dlogs), list(raw), traces, WETH)
 
     assert len(withdrawals) == (1 if wraps else 0)
 
@@ -1796,3 +1797,38 @@ def test_a_token_that_its_token_contract_sells_is_no_swap():
     ]
 
     assert detect(logs, [call(0, USER, TOKEN_A, value=10**18)]) == []
+
+
+WTRX = "0x891cdb91d149f23b1a45d9c5ca78a88d0cb44c18"
+USDT_TRX = "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c"
+
+
+def test_a_trx_swap_sends_the_bought_token_to_another_address():
+    """TRX for USDT at a SunSwap v2 pair, with the USDT sent to another
+    address (tx
+    0x23d5de9ee0072cc5d3818e5c4fe148eac0c7d082db47c12f2789dd5330871a66). The
+    router wraps the TRX to WTRX and pays the rest back. 2.16 TRX is no
+    dust: the dust limit of the native coin is per network (0.1 TRX, but
+    0.00001 ether, which in wei is 10 million TRX in sun)."""
+    user = "0x75fed5a31a7d9f232c2cf69e82aefd0358c74710"
+    router = "0xe95812d8d5b5412d2b9f3a4d5a87ca15c5c51f33"
+    pair = "0x3a10321a4e97a64d9376af42ec07d5fa50294b35"
+    receiver = "0xe7736f477a7eed160a086ca0405ae600a8a84a88"
+    logs = [
+        weth_deposit(63, router, 2162646, emitter=WTRX),
+        transfer(64, WTRX, router, pair, 2162646),
+        transfer(65, USDT_TRX, pair, receiver, 645100),
+        sync(66, pair),
+        uniswap_v2_swap(67, pair, router, receiver),
+    ]
+    traces = [
+        call(None, user, router, 2184484),
+        call(2, router, WTRX, 2162646, None),
+        call(8, router, user, 21838, None),
+    ]
+
+    [swap] = detect(logs, traces, network="trx")
+
+    assert (swap.fromAddress, swap.toAddress) == (user, receiver)
+    assert (swap.fromAsset, swap.fromAmount) == ("native", 2162646)
+    assert (swap.toAsset, swap.toAmount) == (USDT_TRX, 645100)

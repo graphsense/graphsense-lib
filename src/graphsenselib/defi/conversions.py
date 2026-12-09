@@ -240,6 +240,7 @@ async def _conversions_from_logs(
     )
 
     swap_results = get_swap_from_decoded_logs(
+        network,
         decoded_log_data,
         tx_logs_raw_filtered,
         tx_traces,
