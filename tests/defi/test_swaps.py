@@ -661,10 +661,13 @@ def test_several_transfers_of_the_same_asset_both_ways_are_no_swap():
         call(2, ROUTER, USER, value=7, trace_address="1"),
     ]
 
-    swaps = detect(logs, traces)
+    [swap] = detect(logs, traces)
 
-    assert USER not in {swap.fromAddress for swap in swaps}
-    assert all(swap.fromAsset != swap.toAsset for swap in swaps)
+    assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (
+        ROUTER,
+        TOKEN_A,
+        TOKEN_B,
+    )
 
 
 def test_two_tokens_sold_for_one_at_two_pools_are_two_swaps():
@@ -1055,9 +1058,7 @@ def test_a_token_contract_is_never_the_guessed_swapper():
         uniswap_v2_swap(14, POOL, TOKEN_A, TOKEN_A),
     ]
 
-    swaps = detect(logs, [call(0, USER, TOKEN_A)])
-
-    assert TOKEN_A not in {swap.fromAddress for swap in swaps}
+    assert detect(logs, [call(0, USER, TOKEN_A)]) == []
 
 
 def test_the_zero_address_is_never_the_guessed_swapper():
@@ -1074,9 +1075,10 @@ def test_the_zero_address_is_never_the_guessed_swapper():
         uniswap_v2_swap(14, POOL, ROUTER, USER),
     ]
 
-    swaps = detect(logs, [call(0, RELAYER, ROUTER)])
+    [swap] = detect(logs, [call(0, RELAYER, ROUTER)])
 
-    assert ZERO not in {swap.fromAddress for swap in swaps}
+    assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (USER, TOKEN_A, TOKEN_B)
+    assert (swap.fromAmount, swap.toAmount) == (1000, 980)
 
 
 def test_the_called_contract_is_the_swapper_before_a_maker_that_pays_first():
@@ -1112,9 +1114,6 @@ def test_a_swap_next_to_an_unrelated_transfer_is_found():
     [swap] = detect(logs, [call(0, USER, ROUTER)])
 
     assert (swap.fromAddress, swap.fromAsset, swap.toAsset) == (USER, TOKEN_A, TOKEN_B)
-
-
-POOL_2 = "0x" + "c2" * 20
 
 
 def uniswap_v1_token_purchase(log_index, exchange, buyer, eth_sold, tokens_bought):
@@ -1377,18 +1376,11 @@ def allbridge_bridging(log_index):
     return logs, traces
 
 
-def test_a_bridge_is_never_the_swapper():
-    """The bridge got the token and paid ether, but it is a venue (its
-    TokensSent event marks it), not the swapper."""
-    logs, traces = allbridge_bridging(10)
-
-    assert ALLBRIDGE not in {swap.fromAddress for swap in detect(logs, traces)}
-
-
 def test_the_fee_a_bridge_pays_its_messenger_is_no_bought_asset():
     """The user only paid the token, and the messenger got ether from a
     venue: but the bridge is marked by a venue event only, it pays out no
-    swap. Bridging is no swap."""
+    swap. Bridging is no swap. Nor is the bridge, which got the token and
+    paid ether, the swapper: it is a venue (its TokensSent event marks it)."""
     logs, traces = allbridge_bridging(10)
 
     assert detect(logs, traces) == []
@@ -1400,12 +1392,12 @@ def test_a_called_venue_is_never_the_swapper():
     the venue, not the swapper."""
     logs = [
         transfer(10, TOKEN_B, POOL, RELAYER, 990),
-        uniswap_v1_token_purchase(11, POOL, USER, 1000, 990),
+        uniswap_v1_token_purchase(11, POOL, USER, 10**18, 990),
     ]
 
-    swaps = detect(logs, [call(0, USER, POOL, value=1000)])
+    [swap] = detect(logs, [call(0, USER, POOL, value=10**18)])
 
-    assert POOL not in {swap.fromAddress for swap in swaps}
+    assert (swap.fromAddress, swap.toAddress, swap.toAsset) == (USER, RELAYER, TOKEN_B)
 
 
 def test_a_token_bought_for_another_address_is_a_swap_to_that_address():
