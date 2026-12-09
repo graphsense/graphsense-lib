@@ -255,9 +255,9 @@ ZERO_ADDRESS = "0x" + "00" * 20
 # amounts to call it.
 DUST_WEI = 10**13
 
-# A net amount below 1/PASSED_ON_SHARE of what an address moved of an asset
-# is no amount it paid or bought (see NetAmount.passed_on).
-PASSED_ON_SHARE = 1000
+# A net amount below 1/PASSED_ON_DIVISOR of what an address got or paid of an
+# asset is no amount it paid or bought (see NetAmount.passed_on).
+PASSED_ON_DIVISOR = 1000
 
 # WETH on Ethereum. Wrapping or unwrapping ether is no swap: a swapper's
 # ether and WETH are netted as one asset.
@@ -281,11 +281,12 @@ class NetAmount:
     moved: int
 
     def passed_on(self) -> bool:
-        """The address kept or paid less than PASSED_ON_SHARE of what it
-        got or paid of the asset: it passed the asset on, e.g. a router
-        that keeps 1 wei of what it forwards, or a bot that buys a token
-        and sells all but a rounding error of it."""
-        return self.amount * PASSED_ON_SHARE < self.moved / 2
+        """The net amount is below 1/PASSED_ON_DIVISOR of what the address
+        got or paid of the asset, which is half of moved (in and out): it
+        passed the asset on, e.g. a router that keeps 1 wei of what it
+        forwards, or a bot that buys a token and sells all but a rounding
+        error of it."""
+        return 2 * self.amount * PASSED_ON_DIVISOR < self.moved
 
 
 class TxFlows:
