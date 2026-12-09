@@ -287,3 +287,59 @@ def test_the_eth_traces_that_move_value(trace_type, call_type, to_address, moves
     )
     assert trace.moves_value is moves_value
     assert trace.is_call is (call_type == "call")
+
+
+# tx 0xf592da5390d10db1c456b51b378557aeb4305c4e9642cabd101f5162478ad76f: a
+# JustSwap exchange pays the TRX it bought for a token to the user
+JUSTSWAP_EXCHANGE = "b0ce0bbf95323b5dad05ce82accc41d206268f02"
+TRX_USER = "f69b9e59d15a07dd89c6daa56569ea88bac091a5"
+TRX_TX = {
+    "from_address": bytes.fromhex(TRX_USER),
+    "to_address": bytes.fromhex(JUSTSWAP_EXCHANGE),
+    "value": 0,
+}
+
+
+def trx_trace(call_token_id=None, rejected=False):
+    return {
+        "trace_index": 24,
+        "caller_address": bytes.fromhex(JUSTSWAP_EXCHANGE),
+        "transferto_address": bytes.fromhex(TRX_USER),
+        "call_value": 3082790,
+        "call_token_id": call_token_id,
+        "note": "call",
+        "rejected": rejected,
+    }
+
+
+@pytest.mark.parametrize("rejected, moves_value", [(False, True), (True, False)])
+def test_the_trx_traces_that_move_value(rejected, moves_value):
+    """A trace without a token id moves TRX, unless its call was rejected:
+    the TRX the Spark pipeline counts (onlySuccessfulTrxCallTraces). Before,
+    only the traces with a token id were kept, as TRX."""
+    root, trace = Trace.dicts_to_normalized("trx", [trx_trace(None, rejected)], TRX_TX)
+
+    assert (root.from_address, root.trace_index) == ("0x" + TRX_USER, None)
+    assert (trace.from_address, trace.to_address) == (
+        "0x" + JUSTSWAP_EXCHANGE,
+        "0x" + TRX_USER,
+    )
+    assert (trace.value, trace.moves_value) == (3082790, moves_value)
+
+
+def test_a_trx_trace_with_a_token_id_moves_no_trx():
+    """It moves a TRC10 token, which is no asset of a swap."""
+    traces = Trace.dicts_to_normalized("trx", [trx_trace(1002000)], TRX_TX)
+
+    assert len(traces) == 1  # the root trace only
+
+
+def test_the_value_of_a_trx_contract_creation_moves_to_no_address():
+    """A tx that creates a contract has no to_address; the Spark pipeline
+    does not count its value (removeUnknownRecipientTxs). Before, its root
+    trace raised AttributeError (HTTP 500)."""
+    [root] = Trace.dicts_to_normalized(
+        "trx", [], {**TRX_TX, "to_address": None, "value": 10**6}
+    )
+
+    assert (root.to_address, root.moves_value) == (None, False)

@@ -41,14 +41,19 @@ class Trace(BaseModel):
                     trace_address = trace["trace_address"]
 
             if network == "trx":
-                is_call = moves_value = trace["note"] == "call"
+                # A trace with a token id moves a TRC10 token, not TRX. The
+                # TRX of a call that was rejected did not move. Same rule as
+                # the Spark pipeline (trx/Transformation.scala,
+                # onlySuccessfulTrxCallTraces).
+                if trace["call_token_id"] is not None:
+                    continue
+                is_call = trace["note"] == "call"
+                moves_value = is_call and trace["rejected"] is False
                 trace_index = trace["trace_index"]
                 from_address = ensure_0x_prefix(trace["caller_address"].hex()).lower()
                 to_address = ensure_0x_prefix(trace["transferto_address"].hex()).lower()
                 value = trace["call_value"]
                 trace_address = None
-                if trace["call_token_id"] is None:
-                    continue
 
             traces.append(
                 Trace(
@@ -63,11 +68,18 @@ class Trace(BaseModel):
             )
 
         if network == "trx":
-            # for trx the first trace is the tx itself
-            is_call = moves_value = True
+            # for trx the first trace is the tx itself. The value of a tx that
+            # creates a contract (no to_address) is not counted, as in the
+            # Spark pipeline (removeUnknownRecipientTxs).
+            is_call = True
+            moves_value = tx["to_address"] is not None
             trace_index = None
-            from_address = ensure_0x_prefix(tx["from_address"].hex())
-            to_address = ensure_0x_prefix(tx["to_address"].hex())
+            from_address = ensure_0x_prefix(tx["from_address"].hex()).lower()
+            to_address = (
+                ensure_0x_prefix(tx["to_address"].hex()).lower()
+                if moves_value
+                else None
+            )
             value = tx["value"]
             trace_address = ""
             traces = [
