@@ -14,9 +14,46 @@ Use one changelog file, but separate entries by track in each release window.
 
 ### Library
 
+#### Added
+- **Every Unix timestamp in an MCP tool result has a readable UTC date next to it.** `"timestamp": 1791482279` is followed by `"timestamp_utc": "2026-10-08T17:57:59Z"`. The same holds for `before_timestamp`, `after_timestamp`, `timestamp_min`, `timestamp_max`, `first_usage`, `last_usage` and `lastmod`, at any depth. Models that converted the numbers themselves got some dates wrong by one day. The integers stay, and the server instructions tell the model to quote the `_utc` value. MCP only: the REST API and the output schemas of the MCP tools are unchanged. See `src/graphsenselib/mcp/README.md`, "Response shape conventions".
+
+## [2.24.1] - 2026-12-07
+
+Fixes a hang of `tagpack-tool sync` and of other commands that run a worker pool. The API version stays 2.22.0 (no OpenAPI change, no new Python client).
+
+### Library
+
+#### Fixed
+- **A worker pool that is closed right after it started no longer hangs.** A pool worker that got the stop signal (SIGTERM) while it still ran another library's at-fork hook survived it, and the parent waited for it forever. This happened mostly on a repo with no tagpacks to insert. Such a worker now stops at once.
+
+## [2.24.0] - 2026-12-04
+
+`GET /eth/txs/{tx}/conversions` finds swaps through more protocols, and a cluster-mapping run needs less memory and writes only the mappings that changed. The API version stays 2.22.0 (no OpenAPI change, no new Python client).
+
+### Upgrade notes
+- **Run one cluster-mapping rerun with `--recheck-stored-cluster-mappings`** on an existing tagstore after the upgrade: `tagpack-tool sync` with `--rerun-` or `--auto-rerun-cluster-mapping-with-env`, or `tagstore insert-cluster-mappings` with `--update` or `--auto-rerun-if-stale`. Without the flag, a rerun no longer looks up stored legacy and account-model mappings again (see Library, Added).
+
+### Web API + Python client
+
+#### Fixed
+- **`GET /eth/txs/{tx}/conversions` finds swaps through PancakeSwap v3 pools, 0x OTC orders, 1inch limit orders, UniswapX orders and the 0x Settler.** They had no conversion, because the event or the call that marks the swap was not known: `Swap` of the PancakeSwap v3 pools, `OtcOrderFilled` of the 0x Exchange Proxy, `OrderFilled` of the 1inch Limit Order Protocol v3, `Fill` of the UniswapX reactors and, for the 0x Settler, which emits no event that marks a swap, the calls `exec` (0x AllowanceHolder) and `executeMetaTxn`. A tx sent straight to the Settler (`execute`) is found as before, through the events of its pools. All of it is read from the logs and the input of the tx, which the endpoint loads already.
+- **A swap that someone else sends for the user is reported for the user.** A relayer sends a gasless 0x Settler swap (`executeMetaTxn`), and a filler sends the fill of a UniswapX order. The conversion now names the address that signed (`msgSender` of the call, `swapper` of the `Fill` event); it named a pool or the filler, or was missing. Such a tx, and one that fills 1inch orders of one maker, is also no longer skipped when its transfers have the shape of those of an MEV bot. A tx that names several users, or a user without a swap in it, is handled as before.
+- **A swap whose amounts come in several transfers is one conversion with the summed amounts**, e.g. a sell that an aggregator splits over two pools; such a tx had no conversion. The amounts are summed when the address that swaps is the sender of the tx, or is named by the tx, and sends exactly one asset and gets exactly one other asset. `from_asset_transfer` and `to_asset_transfer` point to the first transfer of each side; a request for one of the other transfers of the swap returns no conversion.
+
+### Library
+
+#### Added
+- **A cluster-mapping rerun no longer looks up stored legacy and account-model mappings again.** Legacy clusters never merge between two rebuilds of a keyspace, and on account-model networks an address is its own cluster, so these mappings cannot change. A rerun now looks every address up again only in the fresh clustering; elsewhere only addresses without a stored mapping with a cluster size. It also reads only these addresses. A random sample of 2000 stored mappings per network is compared with the graph datastore first, and a network with a difference is mapped again in full. `--recheck-stored-cluster-mappings` (on `tagpack-tool sync` and `tagstore insert-cluster-mappings`) restores the full lookup: run it once on an existing tagstore after the upgrade and after a rebuild of a keyspace. See `tagpack/docs/README.md`, "What a rerun looks up".
+
+#### Changed
+- **A cluster-mapping run no longer holds all addresses in memory.** It reads them in pages from a server-side cursor and hands them to the workers in batches while it reads. On a test store of 2M addresses the main process peaked at 194 MB in place of 1,035 MB, and the peak no longer grows with the number of addresses. Postgres keeps the addresses of the run in a temporary file (about 60 bytes per address) until the run has read them. The number of batches is now logged at the end of the run. See `tagpack/docs/README.md`, "Memory of a mapping run".
+- **A cluster-mapping run writes a mapping only when it changed, and logs what changed.** A full rerun rewrote every row. On a test store of 2M addresses in which no cluster changed, it now writes 0.3 GB of WAL in place of 1.6 GB, and the mapping tables no longer grow. The `INSERTED/UPDATED <n> cluster mappings` line is replaced by `<NET> cluster mappings: <n> resolved, <n> new, <n> changed` (and `<NET> fresh cluster mappings: ...`) per network. A mapping counts as changed when its cluster id, defining address or size differs. `TagStore.insert_cluster_mappings` returns `(new, changed)`.
+- **`--cluster-staleness-sample-size` (`sync`) and `--staleness-sample-size` (`tagstore insert-cluster-mappings`) must be at least 1.** A value below 1 was accepted and drew no sample.
+
 #### Fixed
 - **Tag summary `best_label`: many mentions no longer outrank one attribution.** Without a best actor, the best label was the label with the most confidence weight, so e.g. 30 dark web crawl mentions at confidence 20 (`tag_type` `mention`) beat one market tag at 90. A mention only says that a web page names the address, so the best label is now taken from the tags other than mentions, and from mentions only if there is nothing else. `label_summary` and its relevance are unchanged. The tagstore ranking-conflict report's `MENTION_WINS` no longer comes up for such addresses.
 - **Parallel tagpack insert no longer logs `KeyboardInterrupt: Received SIGTERM` tracebacks from pool workers.** Leaving the worker pool calls `terminate()`, which sends SIGTERM to workers still waiting for the task queue. They had inherited graphsense-cli's SIGTERM-as-interrupt handler, so each one printed a traceback, mostly after a repo with few or no tagpacks. Forked children now get the default SIGTERM back right at fork (`utils/signals.py`) and exit quietly. Inserts and counts are unchanged, and the main process keeps unwinding on SIGTERM so it still releases its locks.
+- **An address whose cluster size could not be read is no longer flagged as mapped**, so a run without `--update` looks it up again.
 
 ## [2.23.1] - 2026-12-02
 

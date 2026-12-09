@@ -47,6 +47,7 @@ class _TagStore:
 
     def insert_cluster_mappings(self, clusters, fresh=False):
         self.log.append(("insert", fresh, len(clusters)))
+        return (len(clusters), 0)
 
 
 class _GraphSense:
@@ -93,7 +94,7 @@ def fakes(monkeypatch):
 def test_a_clean_batch_closes_both_connections(fakes):
     assert tp_cli.insert_cluster_mapping_wp("BTC", {}, ARGS, BATCH, False) == (
         "BTC",
-        2,
+        {"resolved": 2, "new": 2, "changed": 0},
     )
     assert fakes == [("insert", False, 2), "cassandra closed", "pg closed"]
 
@@ -102,10 +103,48 @@ def test_a_transient_failure_is_retried(fakes):
     _GraphSense.failures_left = 1
     assert tp_cli.insert_cluster_mapping_wp("BTC", {}, ARGS, BATCH, False) == (
         "BTC",
-        2,
+        {"resolved": 2, "new": 2, "changed": 0},
     )
     # the failed attempt closed its connections too
     assert fakes.count("cassandra closed") == 2 and fakes.count("pg closed") == 2
+
+
+def test_a_retried_batch_reports_what_its_failed_attempt_stored(fakes, monkeypatch):
+    # Each regime commits on its own. When the fresh lookup fails, the legacy
+    # mappings of that attempt are stored, and the next attempt finds them
+    # unchanged. The batch must still report them as new: a run that says
+    # "0 new, 0 changed" has to mean that nothing was written.
+    stored = set()
+    lookups = []
+
+    class _RememberingStore(_TagStore):
+        def insert_cluster_mappings(self, clusters, fresh=False):
+            new = {(fresh, address) for address in clusters["address"]} - stored
+            stored.update(new)
+            return (len(new), 0)
+
+    class _FirstFreshLookupFails(_GraphSense):
+        def get_address_clusters(self, batch, network, fresh=False):
+            lookups.append(fresh)
+            if lookups == [False, True]:
+                raise UnpicklableDriverError("ReadTimeout: coordinator timed out")
+            return pd.DataFrame({"address": list(batch["address"]), "cluster_id": 7})
+
+    monkeypatch.setattr(tp_cli, "TagStore", _RememberingStore)
+    monkeypatch.setattr(tp_cli, "GraphSense", _FirstFreshLookupFails)
+
+    assert tp_cli.insert_cluster_mapping_wp("BTC", {}, ARGS, BATCH, True) == (
+        "BTC",
+        {
+            "resolved": 2,
+            "new": 2,
+            "changed": 0,
+            "fresh_resolved": 2,
+            "fresh_new": 2,
+            "fresh_changed": 0,
+        },
+    )
+    assert lookups == [False, True, False, True]
 
 
 def test_a_persistent_failure_raises_a_picklable_error_with_the_cause(fakes):
