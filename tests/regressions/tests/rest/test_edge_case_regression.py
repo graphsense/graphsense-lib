@@ -575,6 +575,117 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
             ]
         )
 
+    @pytest.mark.regression
+    def test_conversions_trx_token_for_trx_at_justswap(self):
+        """A token for TRX at a JustSwap (SunSwap v1) exchange.
+
+        The exchange pays the TRX in an internal tx, which was not counted as
+        TRX, and its TrxPurchase event was not known, so the tx had no
+        conversion. Addresses and tokens are Tron addresses, as on every
+        other trx endpoint.
+        """
+        tx_hash = "f592da5390d10db1c456b51b378557aeb4305c4e9642cabd101f5162478ad76f"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"trx/txs/{tx_hash}/conversions"
+        )
+        user = "TYT9epJ7snaCoX4DFRJpFpYjK8mqyttB7B"
+        assert [
+            (
+                c["conversion_type"],
+                c["from_address"],
+                c["to_address"],
+                c["from_asset"],
+                int(c["from_amount"], 16),
+                c["to_asset"],
+                int(c["to_amount"], 16),
+                c["from_asset_transfer"],
+                c["to_asset_transfer"],
+            )
+            for c in conversions
+        ] == [
+            (
+                "dex_swap",
+                user,
+                user,
+                "TYPkXfKaGBJDjjs1pf9Xum6TwLEVxj77S3",
+                1000000,
+                "native",
+                3082790,
+                f"0x{tx_hash}_T16",
+                f"0x{tx_hash}_I24",
+            )
+        ]
+
+    @pytest.mark.regression
+    def test_conversions_trx_for_usdt_sent_to_another_address(self):
+        """TRX for USDT at a SunSwap v2 pair, with the USDT sent to another
+        address.
+
+        The 2.16 TRX the sender paid counted as dust (the limit was 0.00001
+        ether in wei, 10 million TRX in sun). The TRX the tx pays is the tx
+        itself, not a trace _I0.
+        """
+        tx_hash = "23d5de9ee0072cc5d3818e5c4fe148eac0c7d082db47c12f2789dd5330871a66"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"trx/txs/{tx_hash}/conversions"
+        )
+        assert [
+            (
+                c["from_address"],
+                c["to_address"],
+                c["from_asset"],
+                int(c["from_amount"], 16),
+                c["to_asset"],
+                int(c["to_amount"], 16),
+                c["from_asset_transfer"],
+            )
+            for c in conversions
+        ] == [
+            (
+                "TLj7LiUwgvznr2k8suvtBowGk6VcSJLTSn",
+                "TX51NuyzU33oohKJZnzci5mDk6QsA8ziHf",
+                "native",
+                2162646,
+                "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+                645100,
+                f"0x{tx_hash}",
+            )
+        ]
+
+    @pytest.mark.regression
+    def test_conversions_trx_pool_that_buys_a_reward_token(self):
+        """TRX for USDT at a Tron pool that also buys a reward token for the
+        buyer at a second pool.
+
+        Both pools log a TokenPurchase with five arguments, which the log
+        signatures do not know, so the tx had no conversion. The reward
+        token is no second bought asset.
+        """
+        tx_hash = "920610dd0784549a1032919b7affb7ec168f81da3ad43ac28a939f8d22132438"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"trx/txs/{tx_hash}/conversions"
+        )
+        assert [
+            (
+                c["from_address"],
+                c["to_address"],
+                c["from_asset"],
+                int(c["from_amount"], 16),
+                c["to_asset"],
+                int(c["to_amount"], 16),
+            )
+            for c in conversions
+        ] == [
+            (
+                "TA4AxvvaFL52MsSdY3Cs1hQwtUQpErxYcR",
+                "TA4AxvvaFL52MsSdY3Cs1hQwtUQpErxYcR",
+                "native",
+                999999996,
+                "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+                24835732,
+            )
+        ]
+
 
 #    @pytest.mark.regression
 #    def test_conversions_bridge_btc_eth_general(self):

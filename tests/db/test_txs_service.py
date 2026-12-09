@@ -1222,3 +1222,40 @@ class TestTrxConversionsBySubTx:
         ):
             result = await svc.get_conversions("trx", self.TX + suffix)
         assert len(result.conversions) == kept
+
+    async def test_a_swap_shows_tron_addresses(self):
+        """The detector reports hex addresses; on trx the conversion rows
+        show the base58 form (T...) of the other endpoints, and "native"
+        stays. Whether an asset is supported is still found from its hex
+        address (tx
+        0x920610dd0784549a1032919b7affb7ec168f81da3ad43ac28a939f8d22132438)."""
+        usdt = "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c"
+        swap = ExternalSwap(
+            fromAddress="0x00f061315b175da0c583a3220642cdc310b76d2a",
+            toAddress="0x00f061315b175da0c583a3220642cdc310b76d2a",
+            fromAsset="native",
+            toAsset=usdt,
+            fromAmount=999999996,
+            toAmount=24835732,
+            fromPayment=self.TX,
+            toPayment=f"{self.TX}_T28",
+        )
+        svc = self.make_service()
+        svc.db.get_token_configuration = MagicMock(
+            return_value={"USDT": {"token_address": bytes.fromhex(usdt[2:])}}
+        )
+        with patch(
+            "graphsenselib.db.asynchronous.services.txs_service.get_conversions_from_db",
+            new=AsyncMock(return_value=DetectedConversions((swap,))),
+        ):
+            result = await svc.get_conversions("trx", self.TX)
+        [row] = result.conversions
+        assert (row.from_address, row.to_address) == (
+            "TA4AxvvaFL52MsSdY3Cs1hQwtUQpErxYcR",
+            "TA4AxvvaFL52MsSdY3Cs1hQwtUQpErxYcR",
+        )
+        assert (row.from_asset, row.to_asset) == (
+            "native",
+            "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        )
+        assert row.from_is_supported_asset and row.to_is_supported_asset
