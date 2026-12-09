@@ -283,4 +283,5 @@ def test_the_eth_traces_that_move_value(trace_type, call_type, to_address, moves
     [trace] = Trace.dicts_to_normalized(
         "eth", [eth_trace(trace_type, call_type, to_address)], {}
     )
-    assert trace.is_call is moves_value
+    assert trace.moves_value is moves_value
+    assert trace.is_call is (call_type == "call")

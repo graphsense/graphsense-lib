@@ -143,12 +143,12 @@ def extract_asset_flows(
     paid_in = {
         (trace.to_address.lower(), trace.value)
         for trace in traces
-        if trace.is_call and trace.value and trace.to_address is not None
+        if trace.moves_value and trace.value and trace.to_address is not None
     }
     paid_out = {
         (trace.from_address.lower(), trace.value)
         for trace in traces
-        if trace.is_call and trace.value
+        if trace.moves_value and trace.value
     }
 
     # Extract transfers
@@ -226,7 +226,9 @@ def extract_asset_flows(
         )
 
     # Extract traces
-    relevant_traces = [trace for trace in traces if trace.is_call and trace.value != 0]
+    relevant_traces = [
+        trace for trace in traces if trace.moves_value and trace.value != 0
+    ]
     traces_asset_flows = [
         AssetFlow(
             from_address=trace.from_address,
