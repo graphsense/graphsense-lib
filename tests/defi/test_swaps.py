@@ -1780,3 +1780,23 @@ def test_a_trade_off_the_cycle_of_an_arbitrage_is_a_swap():
 
     assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (BOT, WETH, 300)
     assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 3000)
+
+
+def test_a_token_that_its_token_contract_sells_is_no_swap():
+    """The user pays ether to a token contract that emits a swap event and
+    hands out its own token (as in tx
+    0x4932d4a3e7609411652be8ee6586e4fc0f43c7ec0b008c4f4930ecc5709f40e2): a
+    sale by the issuer, no counterparty trades the token."""
+    logs = [
+        transfer(10, TOKEN_A, TOKEN_A, USER, 2000),
+        raw_log(
+            11,
+            TOKEN_A,
+            "LOG_SWAP(address,address,address,uint256,uint256)",
+            topics=(USER, WETH, TOKEN_A),
+            types=("uint256", "uint256"),
+            values=(10**18, 2000),
+        ),
+    ]
+
+    assert detect(logs, [call(0, USER, TOKEN_A, value=10**18)]) == []

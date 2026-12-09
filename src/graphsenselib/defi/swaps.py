@@ -637,6 +637,12 @@ def get_swaps_from_flows(
             # trades it
             logger.warning(f"Swapper's asset is minted or burned, no swap, {tx_hash}")
             continue
+        seller = bought.biggest.from_address.lower()
+        if seller == bought.biggest.asset.lower() != WRAPPED_ETHER:
+            # a sale by the issuer, e.g. a presale: the token contract hands
+            # out its own token (WETH hands out the WETH it wraps)
+            logger.warning(f"Token contract sold its own token, no swap, {tx_hash}")
+            continue
         swaps.append(
             ExternalSwap(
                 fromAddress=from_address,
