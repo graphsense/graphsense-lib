@@ -1,6 +1,6 @@
 import logging
 from collections import Counter
-from typing import Awaitable, Callable, Optional, Sequence, Set
+from typing import Awaitable, Callable, Optional, Sequence
 
 from graphsenselib.db.asynchronous.services.models import (
     ExternalConversion as ServiceExternalConversion,
@@ -183,13 +183,13 @@ async def get_tx_conversions(
     # a pair's leg in the same role: a row paying what the bridge pays, or
     # receiving what it pays out, is that bridge. A swap whose payout the
     # bridge carries on, or that spends the bridge's payout, is one of its own.
-    paid = set().union(*(_asset_transfers(row, "from") for row in paired))
-    received = set().union(*(_asset_transfers(row, "to") for row in paired))
+    paid = {_named_transfer(row.from_asset_transfer) for row in paired} - {None}
+    received = {_named_transfer(row.to_asset_transfer) for row in paired} - {None}
     local = [
         row
         for row in rows
-        if not _asset_transfers(row, "from") & paid
-        and not _asset_transfers(row, "to") & received
+        if _named_transfer(row.from_asset_transfer) not in paid
+        and _named_transfer(row.to_asset_transfer) not in received
     ]
     kept = [
         _with_reason(half, unpaired)
@@ -345,12 +345,12 @@ def _names_leg(row: ExternalConversion, half: ExternalConversion) -> bool:
     return False
 
 
-def _asset_transfers(row: ExternalConversion, side: str) -> Set[str]:
-    """The asset transfer a row names on side ("from" or "to"), in lower case
-    and without 0x. The placeholders of a half or partial bridge ("pending",
-    "unknown") name none."""
-    transfer = getattr(row, f"{side}_asset_transfer").lower().removeprefix("0x")
-    return set() if transfer in _PLACEHOLDERS else {transfer}
+def _named_transfer(transfer: str) -> Optional[str]:
+    """The asset transfer a row names (its from_ or to_asset_transfer), in
+    lower case and without 0x; None for the placeholders of a half or partial
+    bridge ("pending", "unknown"), which name no transfer."""
+    transfer = transfer.lower().removeprefix("0x")
+    return None if transfer in _PLACEHOLDERS else transfer
 
 
 async def list_tx_flows(
