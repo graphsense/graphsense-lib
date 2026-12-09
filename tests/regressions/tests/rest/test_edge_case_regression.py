@@ -686,6 +686,39 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
             )
         ]
 
+    @pytest.mark.regression
+    def test_conversions_trx_token_for_trx_at_swapx(self):
+        """A token for TRX at a SwapX (BNKRSWAP) pool.
+
+        The pool logs onTrxPurchase, which the log signatures do not know,
+        so the tx had no conversion. Not a comparison: the deployed API
+        returns no conversion for this tx.
+        """
+        tx_hash = "a1823f9a81f8a0abcd2b1c65641a54f0872958cf4a550cc0dae35bd946f5b764"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"trx/txs/{tx_hash}/conversions"
+        )
+        assert [
+            (
+                c["from_address"],
+                c["to_address"],
+                c["from_asset"],
+                int(c["from_amount"], 16),
+                c["to_asset"],
+                int(c["to_amount"], 16),
+            )
+            for c in conversions
+        ] == [
+            (
+                "TSNiEdcrdaty5Ct1QvUAQrvfM7cQmvPzBu",
+                "TSNiEdcrdaty5Ct1QvUAQrvfM7cQmvPzBu",
+                "TKSLNVrDjb7xCiAySZvjXB9SxxVFieZA7C",
+                56082937,
+                "native",
+                106612130,
+            )
+        ]
+
 
 #    @pytest.mark.regression
 #    def test_conversions_bridge_btc_eth_general(self):
