@@ -5,6 +5,13 @@ import pandas as pd
 from eth_abi import decode
 from eth_utils import function_abi_to_4byte_selector, to_hex
 
+from graphsenselib.utils.constants import (
+    NULL_ADDRESS_ACCOUNT_BYTES,
+    WETH9_DEPOSIT_TOPIC,
+    WETH9_WITHDRAWAL_TOPIC,
+    WRAPPED_NATIVE_ADDRESSES,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -55,7 +62,16 @@ class ERC20Decoder:
             return self.decode_transfer(log)
 
     def decode_transfer(self, log):
-        if "0x" + log.topics[0].hex()[:8] == self.token_transfer_event_selector:
+        is_transfer = (
+            "0x" + log.topics[0].hex()[:8] == self.token_transfer_event_selector
+        )
+        # WETH9 and WTRX wrap and unwrap without a Transfer event: deposit()
+        # emits Deposit(dst, wad), withdraw() emits Withdrawal(src, wad). Read
+        # them as a mint from / burn to the null address (see utils/constants.py).
+        is_wrap_unwrap = log.address in WRAPPED_NATIVE_ADDRESSES and (
+            log.topics[0] in (WETH9_DEPOSIT_TOPIC, WETH9_WITHDRAWAL_TOPIC)
+        )
+        if is_transfer or is_wrap_unwrap:
             if (
                 "0x" + log.address.hex()
                 not in self.supported_tokens["token_address"].values
@@ -65,16 +81,18 @@ class ERC20Decoder:
                 )
 
             try:
-                sender = bytes.fromhex(
-                    self.w3.to_checksum_address(decode(["address"], log.topics[1])[0])[
-                        2:
-                    ]
-                )
-                recipient = bytes.fromhex(
-                    self.w3.to_checksum_address(decode(["address"], log.topics[2])[0])[
-                        2:
-                    ]
-                )
+                topic_addresses = [
+                    bytes.fromhex(
+                        self.w3.to_checksum_address(decode(["address"], topic)[0])[2:]
+                    )
+                    for topic in log.topics[1 : 3 if is_transfer else 2]
+                ]
+                if is_transfer:
+                    sender, recipient = topic_addresses
+                elif log.topics[0] == WETH9_DEPOSIT_TOPIC:
+                    sender, recipient = NULL_ADDRESS_ACCOUNT_BYTES, topic_addresses[0]
+                else:
+                    sender, recipient = topic_addresses[0], NULL_ADDRESS_ACCOUNT_BYTES
                 value = decode(["uint256"], log.data)[0]
                 mask = (
                     self.supported_tokens["token_address"] == "0x" + log.address.hex()
