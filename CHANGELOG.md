@@ -17,10 +17,17 @@ Use one changelog file, but separate entries by track in each release window.
 #### Added
 - **Bridge rows name the transfers around their legs: `from_route`, `to_route`.** Two optional fields on the `bridge_tx` rows of `ExternalConversion` (`GET /{currency}/txs/{tx}/conversions`), each a list of transfer ids in the format of `from_asset_transfer` (`<tx_hash>_T<n>`), in flow order. `from_route` lists the source tx's token transfers that carried the bridged asset through router or executor contracts to the source leg's payer, back as far as each payer had one funder that passed on what it got; its first sender is the user only when the route reaches the tx's sender, and most routes stop earlier, at a contract or another account; `to_route` lists the destination tx's token transfers that carry the paid asset onward from the destination leg's payee. Only an external backend sets them: gs-rest passes them on for the rows it pairs, and a local half row takes the route of the backend's half of the same leg. Rows gs-rest computes itself (THORChain, Symbiosis, local halves) have none. A route never repeats a transfer that a `dex_swap` row of the same answer names: gs-rest cuts the backend's route against its own swap rows, `from_route` after the swap's last named transfer, `to_route` before its first. Absent when empty.
 
+#### Fixed
+- **Address transaction lists resolve WETH/WTRX wrap and unwrap rows.** `fetch_token_transaction(s)` also reads WETH9/WTRX `Deposit` and `Withdrawal` logs, so `/addresses/{address}/txs` and `/links` no longer raise `NotFoundException` on rows the fixed delta updater or Spark writes. Rows of other tokens still query only `Transfer`.
+
 ### Library
 
 #### Added
 - **Every Unix timestamp in an MCP tool result has a readable UTC date next to it.** `"timestamp": 1791482279` is followed by `"timestamp_utc": "2026-10-08T17:57:59Z"`. The same holds for `before_timestamp`, `after_timestamp`, `timestamp_min`, `timestamp_max`, `first_usage`, `last_usage` and `lastmod`, at any depth. Models that converted the numbers themselves got some dates wrong by one day. The integers stay, and the server instructions tell the model to quote the `_utc` value. MCP only: the REST API and the output schemas of the MCP tools are unchanged. See `src/graphsenselib/mcp/README.md`, "Response shape conventions".
+
+#### Fixed
+- **WETH and WTRX balances count wraps and unwraps.** WETH9 and its Tron clone WTRX emit only `Deposit` on a wrap and only `Withdrawal` on an unwrap, never a `Transfer`, so balances built from `Transfer` logs stayed too high after unwraps and too low (shown as 0) after wraps; the 1inch AggregationRouterV5 showed 1,111,252.885 WETH while holding 1 wei. The delta updater now books `Deposit` as a mint from the null address and `Withdrawal` as a burn to it, for these two contracts only (`WRAPPED_NATIVE_ADDRESSES`), matching the Spark pipeline. Existing ETH and TRX transformed keyspaces need a recompute to fix historical balances. Deploy the REST API before the delta updater: an older API cannot resolve the new wrap/unwrap rows.
+
 
 ## [2.24.1] - 2026-12-07
 

@@ -3,6 +3,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+### Fixed
+- **WETH9 and WTRX wraps and unwraps are token transfers.** `Deposit` is decoded as a mint from the null
+  address and `Withdrawal` as a burn to it, for the WETH9 and WTRX contracts only. They emit no `Transfer`
+  on wrap/unwrap, so token balances, totals and relations were off by each address's net unwraps. Matches
+  the delta updater in graphsense-lib.
+
 ## [v26.09.1] 2026-09-30
 ### Security
 - **BouncyCastle `bcprov-jdk18on` 1.80 → 1.85.** Clears the four advisories

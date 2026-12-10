@@ -425,11 +425,12 @@ class TokenTest extends TestBase {
         .count() === 0
     )
 
+    // 35, not 31: WETH9 Withdrawal makes the unwrapper a WETH spender.
     assert(
       addresses
         .filter(col("totalTokensSpent").isNotNull)
         .filter(col("totalSpent.value") > 0)
-        .count() === 31
+        .count() === 35
     )
 
     assert(
