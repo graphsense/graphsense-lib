@@ -24,7 +24,7 @@ class TokenTransferHelper(spark: SparkSession) {
       forTokens: Seq[Array[Byte]]
   ): Dataset[TokenTransfer] = {
     logs
-      .filter(col("topic0") === lit(Erc20Decoder.transferTopicHash))
+      .filter(col("topic0").isin(Erc20Decoder.tokenTopicHashes: _*))
       .filter(col("address").isin(forTokens: _*))
       .map(x => Erc20Decoder.decodeTransfer(x))
       .filter((x: Try[TokenTransfer]) => x.isSuccess)

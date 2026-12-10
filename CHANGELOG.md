@@ -10,6 +10,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [Unreleased]
+
+### Web API + Python client
+
+#### Fixed
+- **Address transaction lists resolve WETH/WTRX wrap and unwrap rows.** `fetch_token_transaction(s)` also reads WETH9/WTRX `Deposit` and `Withdrawal` logs, so `/addresses/{address}/txs` and `/links` no longer raise `NotFoundException` on rows the fixed delta updater or Spark writes. Rows of other tokens still query only `Transfer`.
+
+### Library
+
+#### Fixed
+- **WETH and WTRX balances count wraps and unwraps.** WETH9 and its Tron clone WTRX emit only `Deposit` on a wrap and only `Withdrawal` on an unwrap, never a `Transfer`, so balances built from `Transfer` logs stayed too high after unwraps and too low (shown as 0) after wraps; the 1inch AggregationRouterV5 showed 1,111,252.885 WETH while holding 1 wei. The delta updater now books `Deposit` as a mint from the null address and `Withdrawal` as a burn to it, for these two contracts only (`WRAPPED_NATIVE_ADDRESSES`), matching the Spark pipeline. Existing ETH and TRX transformed keyspaces need a recompute to fix historical balances. Deploy the REST API before the delta updater: an older API cannot resolve the new wrap/unwrap rows.
+
 ## [2.28.0] - 2026-12-22
 
 The tag summary names the host of a nested service, tagpacks can go into their own access group, and exchange rates can be finer than one per day. The API version stays 2.23.0 (no OpenAPI change, no new Python client).
