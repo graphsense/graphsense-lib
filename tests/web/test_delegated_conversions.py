@@ -476,6 +476,64 @@ def test_a_paired_row_keeps_the_protocol_and_transfer_id_it_names(names):
     assert len(seen) == 1
 
 
+# the backend's route extensions: the same-tx Transfers that carried the asset
+# to the source leg's payer, and the destination tx's that carry it onward
+FROM_ROUTE = {"from_route": [f"{CCTP_BURN[2:]}_T690", f"{CCTP_BURN[2:]}_T692"]}
+TO_ROUTE = {"to_route": [f"{ARB_MINT[2:]}_T9"]}
+# the local swap row ends at _T690 (D-41: its output reaches the trader), so the
+# answered source route starts after it
+CUT_FROM_ROUTE = {"from_route": [f"{CCTP_BURN[2:]}_T692"]}
+
+
+def test_a_paired_row_keeps_the_routes_it_names_after_the_swap():
+    """The backend's from_route and to_route reach the caller, cut where a
+    swap row of the answer names one of their transfers: the route never
+    repeats the local swap's output (_T690). The local row has none."""
+    bridge = {**BRIDGE_ROW, **FROM_ROUTE, **TO_ROUTE}
+    answer = httpx.Response(200, json=[{**bridge, **FIAT}, SWAP_ROW])
+    client, _, _ = make_client(backend_answer=answer)
+    response = client.get(CONVERSIONS)
+    assert response.json() == [LOCAL_ROW, {**bridge, **CUT_FROM_ROUTE}]
+    local = response.json()[0]
+    assert "from_route" not in local and "to_route" not in local
+
+
+def test_the_local_half_takes_the_route_only_the_backend_knows():
+    """The backend's half of the burn names the route to its known (source)
+    leg: the local half stays, with that route."""
+    half = {**BRIDGE_ROW, "to_asset_transfer": "pending", **FROM_ROUTE}
+    client, _, _ = make_client(backend_answer=httpx.Response(200, json=[half]))
+    response = client.get(CONVERSIONS)
+    assert response.json() == [LOCAL_ROW, {**HALF_ROW, **CUT_FROM_ROUTE}]
+
+
+def test_a_request_for_the_leg_cuts_its_route_as_the_tx_does():
+    """Asked for the leg (_T694), the answer holds no swap row, yet the route
+    is cut where the tx's own swap ends (_T690): the same row as for the tx."""
+    bridge = {**BRIDGE_ROW, **FROM_ROUTE}
+    client, _, _ = make_client(backend_answer=httpx.Response(200, json=[bridge]))
+    response = client.get(f"/eth/txs/{CCTP_BURN}_T694/conversions")
+    assert response.json() == [{**bridge, **CUT_FROM_ROUTE}]
+
+
+def test_a_route_the_swap_takes_whole_is_absent():
+    """A route that ends at the swap's output names nothing after it: the row
+    answers no route."""
+    bridge = {**BRIDGE_ROW, "from_route": [f"{CCTP_BURN[2:]}_T690"]}
+    answer = httpx.Response(200, json=[{**bridge, **FIAT}, SWAP_ROW])
+    client, _, _ = make_client(backend_answer=answer)
+    assert client.get(CONVERSIONS).json() == [LOCAL_ROW, BRIDGE_ROW]
+
+
+def test_a_local_half_has_no_route():
+    """No backend answer names the leg: the local half has no route."""
+    client, _, _ = make_client(backend_answer=httpx.Response(200, json=[]))
+    response = client.get(CONVERSIONS)
+    assert response.json() == [LOCAL_ROW, HALF_ROW]
+    for row in response.json():
+        assert "from_route" not in row and "to_route" not in row
+
+
 def test_a_protocol_this_version_does_not_list_costs_the_names_not_the_pair():
     """A protocol newer than this version's list is dropped with its app and
     transfer id, which describe it; the pair is served."""

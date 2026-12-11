@@ -28,6 +28,23 @@ Use one changelog file, but separate entries by track in each release window.
 - **More venues are known:** Uniswap v1 exchanges, Carbon DeFi (`TokensTraded`), Ambient (CrocSwapDex) and the Allbridge Core bridge (`TokensSent`, which marks no swap). A swap event that the log signatures do not decode also marks a swap tx. An NFT transfer is no amount of a token, and the ether a contract creation or self-destruct sends counts as a transfer. A WETH-style `Deposit` or `Withdrawal` counts only when the native coin moved.
 - **A swap whose bought asset goes into a bridge is no longer dropped when the external backend pairs that bridge.** `GET /{network}/txs/{tx}/conversions` removed every local conversion that named a leg of a paired bridge, so a swap of ETH for USDC that the tx then sends to arb through CCTP lost its `dex_swap` row and kept only the `bridge_tx` row. Without the backend, both rows were returned. A paired bridge now removes only a local row that names one of its legs in the same role (it pays what the bridge pays, or gets what the bridge pays out), which is the bridge itself. A swap whose payout the bridge carries on, or that spends the bridge's payout, stays.
 
+## [2.25.0] - 2026-12-10
+
+Bridge rows of `GET /{currency}/txs/{tx}/conversions` can name the transfers around their legs, and MCP tool results carry a readable UTC date next to every Unix timestamp.
+
+### Web API + Python client (webapi 2.23.0)
+
+#### Added
+- **Bridge rows name the transfers around their legs: `from_route`, `to_route`.** Two optional fields on the `bridge_tx` rows of `ExternalConversion` (`GET /{currency}/txs/{tx}/conversions`), each a list of transfer ids in the format of `from_asset_transfer` (`<tx_hash>_T<n>`), in flow order. `from_route` lists the source tx's token transfers that carried the bridged asset through router or executor contracts to the source leg's payer, back as far as each payer had one funder that passed on what it got; its first sender is the user only when the route reaches the tx's sender, and most routes stop earlier, at a contract or another account; `to_route` lists the destination tx's token transfers that carry the paid asset onward from the destination leg's payee. Only an external backend sets them: gs-rest passes them on for the rows it pairs, and a local half row takes the route of the backend's half of the same leg. Rows gs-rest computes itself (THORChain, Symbiosis, local halves) have none. A route never repeats a transfer that a `dex_swap` row of the same answer names: gs-rest cuts the backend's route against its own swap rows, `from_route` after the swap's last named transfer, `to_route` before its first. Absent when empty.
+
+### Library
+
+#### Added
+- **Every Unix timestamp in an MCP tool result has a readable UTC date next to it.** `"timestamp": 1791482279` is followed by `"timestamp_utc": "2026-10-08T17:57:59Z"`. The same holds for `before_timestamp`, `after_timestamp`, `timestamp_min`, `timestamp_max`, `first_usage`, `last_usage` and `lastmod`, at any depth. Models that converted the numbers themselves got some dates wrong by one day. The integers stay, and the server instructions tell the model to quote the `_utc` value. MCP only: the REST API and the output schemas of the MCP tools are unchanged. See `src/graphsenselib/mcp/README.md`, "Response shape conventions".
+
+#### Changed
+- Dependency updates: the uv build image 0.13.13, a new eclipse-temurin 11 base digest and seven minor/patch updates of Python dependencies.
+
 ## [2.24.1] - 2026-12-07
 
 Fixes a hang of `tagpack-tool sync` and of other commands that run a worker pool. The API version stays 2.22.0 (no OpenAPI change, no new Python client).

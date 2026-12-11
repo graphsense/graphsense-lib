@@ -24,6 +24,7 @@ from graphsenselib.mcp.disconnect import RespondAfterDisconnect
 from graphsenselib.mcp.error_logging import ErrorLoggingMiddleware
 from graphsenselib.mcp.pagesize import DEFAULT_PAGESIZE, PagesizeDefaultMiddleware
 from graphsenselib.mcp.routes import make_component_fn, make_route_map_fn
+from graphsenselib.mcp.timestamps import UtcTimestampsMiddleware
 from graphsenselib.mcp.tools import register_custom_tools
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,10 @@ def build_mcp(app, config: GSMCPConfig) -> tuple[FastMCP, AsyncExitStack]:
     # A merged REST answer whose external backend did not answer is a 200
     # without that backend's networks; the model is told so in the result.
     mcp.add_middleware(DeclinedBackendsNoteMiddleware(networks_by_backend(app)))
+
+    # Unix timestamps get a readable UTC date next to them. Added last, so it
+    # runs innermost and sees the plain result before a declined note.
+    mcp.add_middleware(UtcTimestampsMiddleware())
 
     # Consolidated tools receive (mcp, app, stack) but not the MCP config;
     # tools that build Pathfinder deep links (build_pathfinder_file's
