@@ -576,6 +576,57 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
         )
 
     @pytest.mark.regression
+    def test_conversions_cyclic_arbitrage_is_no_swap(self):
+        """A bot buys a token for WETH at a Uniswap v3 pool, sells it for more
+        WETH at a second pool and keeps the difference.
+
+        The bot paid no asset on balance, so its two trades are hops and the
+        tx has no conversion. Before, the first pool was the swapper of the
+        token for WETH. Not a comparison: the deployed API returns that row.
+        """
+        tx_hash = "0x41cb3051d55a9dcb86c5600c8b1e39fd49373b3f82682e06813351fef9bbe805"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"eth/txs/{tx_hash}/conversions"
+        )
+        assert conversions == []
+
+    @pytest.mark.regression
+    def test_conversions_adding_liquidity_through_a_zap_is_no_swap(self):
+        """A Zapper ZapIn: the user pays ALCX and gets shares of the SushiSwap
+        ALCX/WETH pool. The zap contract swaps half of the ALCX for WETH at
+        the pool and adds both as liquidity.
+
+        The pool mints the shares in the tx, so the user bought nothing at a
+        venue and the tx has no conversion. Before, it had a swap of ALCX for
+        the share token. Not a comparison: the deployed API returns that row.
+        """
+        tx_hash = "0x4de0a5f70217d9703b0d333ff39220616565a1b5658eb9b86ed02091a972a856"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"eth/txs/{tx_hash}/conversions"
+        )
+        assert conversions == []
+
+    @pytest.mark.regression
+    def test_conversions_token_tax_is_part_of_the_sold_amount(self):
+        """The sender sells a token with a 1 % transfer tax for ETH: of the
+        336,938.76 tokens that leave the sender, 3,369.39 go to the tax
+        wallet and 333,569.38 reach the Uniswap v2 pair.
+
+        from_amount is what the sender paid, tax included. Before, it was the
+        amount that reached the pair. to_amount is the ETH the sender got,
+        after the fee the router keeps.
+        """
+        self.assert_dex_swap(
+            "0xdd760f2d36787164fe2ccac7b68e47dd34837587594eab9ff828a2f8e1ee534f",
+            swapper="0x840509b4f65e9c1c52b12b43a57b153577e469c8",
+            sold=(
+                "0x4583ce1d1c832de46bc89869c16f73b49ef50f82",
+                336938764308000000000000,
+            ),
+            bought=("native", 4059317656160337),
+        )
+
+    @pytest.mark.regression
     def test_conversions_trx_token_for_trx_at_justswap(self):
         """A token for TRX at a JustSwap (SunSwap v1) exchange.
 
@@ -718,6 +769,21 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
                 106612130,
             )
         ]
+
+    @pytest.mark.regression
+    def test_conversions_trx_dice_bet_is_no_swap(self):
+        """A bet at a Tron dice game: the player pays 10 TRX and the game
+        sends its mining token as a reward.
+
+        The player pays one asset and gets another, but the tx has no swap
+        event, so it has no conversion. A guard against a detector that reads
+        every such tx as a swap: the deployed API returns no row either.
+        """
+        tx_hash = "ca3733efd6521aa383e150c96636565ca4109a3ac76f40302f2e527b72e615fd"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"trx/txs/{tx_hash}/conversions"
+        )
+        assert conversions == []
 
 
 #    @pytest.mark.regression
