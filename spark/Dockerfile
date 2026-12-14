@@ -25,10 +25,12 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends python3-pip python3-setuptools python3-wheel sbt && \
     useradd -m -d /home/dockeruser -r -u $UID dockeruser
 
-# install Spark
+# install Spark (without yarn/: the YARN external shuffle service jar is only
+# used by a YARN NodeManager, never in the standalone or local mode used here)
 RUN mkdir -p /opt/graphsense && \
     wget https://dlcdn.apache.org/spark/spark-3.5.8/spark-3.5.8-bin-without-hadoop.tgz -O - | tar -xz -C /opt && \
     ln -s /opt/spark-3.5.8-bin-without-hadoop /opt/spark && \
+    rm -rf /opt/spark-3.5.8-bin-without-hadoop/yarn && \
     wget https://dlcdn.apache.org/hadoop/common/hadoop-2.10.2/hadoop-2.10.2.tar.gz -O - | tar -xz -C /opt && \
     ln -s /opt/hadoop-2.10.2 /opt/hadoop && \
     echo "#!/usr/bin/env bash\nexport SPARK_DIST_CLASSPATH=$(/opt/hadoop/bin/hadoop classpath)" >> /opt/spark/conf/spark-env.sh && \
@@ -41,8 +43,13 @@ ENV HADOOP_OPTS="-Djava.library.path=$HADOOP_HOME/lib/native"
 
 WORKDIR /opt/graphsense
 
-RUN mkdir bin && cd bin && curl -OL https://downloads.datastax.com/dsbulk/dsbulk-1.10.tar.gz && tar -xzvf dsbulk-1.10.tar.gz
-ENV PATH="$PATH:/opt/graphsense/bin/dsbulk-1.10.0/bin"
+ARG DSBULK_VERSION=1.11.2
+ARG DSBULK_SHA256=249e494c7820ee8f212c47531f77ddd6664404d78e4addadf16159d78c983e5e
+RUN mkdir bin && cd bin && \
+    curl -fsSL -o dsbulk.tar.gz "https://github.com/datastax/dsbulk/releases/download/${DSBULK_VERSION}/dsbulk-${DSBULK_VERSION}.tar.gz" && \
+    echo "${DSBULK_SHA256}  dsbulk.tar.gz" | sha256sum -c - && \
+    tar -xzf dsbulk.tar.gz && rm dsbulk.tar.gz
+ENV PATH="$PATH:/opt/graphsense/bin/dsbulk-${DSBULK_VERSION}/bin"
 
 
 ADD src/ ./src
