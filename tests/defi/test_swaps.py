@@ -1818,6 +1818,25 @@ def test_a_trade_off_the_cycle_of_an_arbitrage_is_a_swap():
     assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 3000)
 
 
+def test_the_rest_of_a_trade_whose_proceeds_go_back_to_the_pool_is_no_swap():
+    """A contract sells half of its token at a pool and adds the proceeds and
+    the other half to the same pool as liquidity, for the pool's liquidity
+    token (as in trx tx
+    6a0d93c7d629f77c2c427fbe16d5841467542f977d1e5bbefc8b82c4b6bfe7b9). Of
+    what it bought it keeps a rounding rest: that rest is no bought amount,
+    the trade with the pool is no swap."""
+    logs = [
+        transfer(10, TOKEN_A, BOT, POOL, 500),
+        transfer(11, TOKEN_B, POOL, BOT, 100000),
+        uniswap_v2_swap(12, POOL, BOT, BOT),
+        transfer(13, TOKEN_A, BOT, POOL, 498),
+        transfer(14, TOKEN_B, BOT, POOL, 99990),
+        transfer(15, POOL, ZERO, BOT, 30),
+    ]
+
+    assert detect(logs, [call(0, FILLER_EOA, BOT)]) == []
+
+
 def test_a_token_that_its_token_contract_sells_is_no_swap():
     """The user pays ether to a token contract that emits a swap event and
     hands out its own token (as in tx

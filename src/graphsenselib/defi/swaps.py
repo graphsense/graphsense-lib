@@ -539,7 +539,10 @@ def get_legs(
 ) -> List[Tuple[Tuple[str, NetAmount], Tuple[str, NetAmount]]]:
     """(paid, bought) of each counterparty of address (in the order of the
     flows) that address paid one asset and got another from, net: the swaps
-    of a bot that buys several tokens at several pools."""
+    of a bot that buys several tokens at several pools. A counterparty it
+    passed the paid or the bought asset on to (NetAmount.passed_on) made no
+    such trade, e.g. the pool a contract sells a token at and then adds the
+    proceeds to as liquidity: the rest it keeps is no bought amount."""
     address = address.lower()
     with_counterparty: Dict[str, List[AssetFlow]] = {}
     for flow in tx_flows.of(address):
@@ -552,6 +555,8 @@ def get_legs(
         if len(given) == 1 and len(got) == 1:
             [paid] = given.items()
             [bought] = got.items()
+            if paid[1].passed_on() or bought[1].passed_on():
+                continue
             legs.append((paid, bought))
     return legs
 

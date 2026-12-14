@@ -811,6 +811,23 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
         )
         assert conversions == []
 
+    @pytest.mark.regression
+    def test_conversions_trx_proceeds_added_back_to_the_pool_is_no_swap(self):
+        """A reinvest at a Tron vault: the vault sells 35.83 of a token for
+        867.46 TRX at a pool, then adds 867.41 TRX and 35.72 of the token to
+        the same pool as liquidity and gets pool shares.
+
+        The vault passed the TRX on to the pool it got them from, so the
+        0.05 TRX it keeps are no bought amount and the tx has no conversion.
+        A guard: the deployed API returns no row either, the detector without
+        this rule had a swap of 71.55 of the token for 0.05 TRX.
+        """
+        tx_hash = "6a0d93c7d629f77c2c427fbe16d5841467542f977d1e5bbefc8b82c4b6bfe7b9"
+        conversions, _ = get_data_from_endpoint(
+            self.current_url, f"trx/txs/{tx_hash}/conversions"
+        )
+        assert conversions == []
+
 
 #    @pytest.mark.regression
 #    def test_conversions_bridge_btc_eth_general(self):
