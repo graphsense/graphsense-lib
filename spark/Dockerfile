@@ -25,11 +25,22 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends python3-pip python3-setuptools python3-wheel sbt && \
     useradd -m -d /home/dockeruser -r -u $UID dockeruser
 
-# install Spark
+# install Spark (without yarn/: the YARN external shuffle service jar is only
+# used by a YARN NodeManager, never in the standalone or local mode used here)
+# Spark from archive.apache.org: dlcdn.apache.org drops a release once a newer
+# one is out (3.5.8 is gone there, 404). Hadoop 2.10.2 is still on dlcdn,
+# which is not rate-limited like the archive host.
+ARG SPARK_SHA512=d011e057fcffcfbe2f5aa188c087b186e5e5da706a5526d121e9b4936c2630d768701c95ad55f6947d37ce4a068e83be86cb8ca00f275d5b6c24bfe9ad05b0c8
+ARG HADOOP_SHA512=13e95907073d815e3f86cdcc24193bb5eec0374239c79151923561e863326988c7f32a05fb7a1e5bc962728deb417f546364c2149541d6234221b00459154576
 RUN mkdir -p /opt/graphsense && \
-    wget https://dlcdn.apache.org/spark/spark-3.5.8/spark-3.5.8-bin-without-hadoop.tgz -O - | tar -xz -C /opt && \
+    wget -q https://archive.apache.org/dist/spark/spark-3.5.8/spark-3.5.8-bin-without-hadoop.tgz -O /tmp/spark.tgz && \
+    echo "${SPARK_SHA512}  /tmp/spark.tgz" | sha512sum -c - && \
+    tar -xzf /tmp/spark.tgz -C /opt && rm /tmp/spark.tgz && \
     ln -s /opt/spark-3.5.8-bin-without-hadoop /opt/spark && \
-    wget https://dlcdn.apache.org/hadoop/common/hadoop-2.10.2/hadoop-2.10.2.tar.gz -O - | tar -xz -C /opt && \
+    rm -rf /opt/spark-3.5.8-bin-without-hadoop/yarn && \
+    wget -q https://dlcdn.apache.org/hadoop/common/hadoop-2.10.2/hadoop-2.10.2.tar.gz -O /tmp/hadoop.tgz && \
+    echo "${HADOOP_SHA512}  /tmp/hadoop.tgz" | sha512sum -c - && \
+    tar -xzf /tmp/hadoop.tgz -C /opt && rm /tmp/hadoop.tgz && \
     ln -s /opt/hadoop-2.10.2 /opt/hadoop && \
     echo "#!/usr/bin/env bash\nexport SPARK_DIST_CLASSPATH=$(/opt/hadoop/bin/hadoop classpath)" >> /opt/spark/conf/spark-env.sh && \
     chmod 755 /opt/spark/conf/spark-env.sh
@@ -41,8 +52,13 @@ ENV HADOOP_OPTS="-Djava.library.path=$HADOOP_HOME/lib/native"
 
 WORKDIR /opt/graphsense
 
-RUN mkdir bin && cd bin && curl -OL https://downloads.datastax.com/dsbulk/dsbulk-1.10.tar.gz && tar -xzvf dsbulk-1.10.tar.gz
-ENV PATH="$PATH:/opt/graphsense/bin/dsbulk-1.10.0/bin"
+ARG DSBULK_VERSION=1.11.2
+ARG DSBULK_SHA256=249e494c7820ee8f212c47531f77ddd6664404d78e4addadf16159d78c983e5e
+RUN mkdir bin && cd bin && \
+    curl -fsSL -o dsbulk.tar.gz "https://github.com/datastax/dsbulk/releases/download/${DSBULK_VERSION}/dsbulk-${DSBULK_VERSION}.tar.gz" && \
+    echo "${DSBULK_SHA256}  dsbulk.tar.gz" | sha256sum -c - && \
+    tar -xzf dsbulk.tar.gz && rm dsbulk.tar.gz
+ENV PATH="$PATH:/opt/graphsense/bin/dsbulk-${DSBULK_VERSION}/bin"
 
 
 ADD src/ ./src
