@@ -32,6 +32,7 @@ from graphsenselib.db.asynchronous.services.txs_service import (
     TxsService,
 )
 from graphsenselib.defi import ExternalSwap
+from graphsenselib.defi.conversions import DetectedConversions
 from tests.defi.test_delegated_bridges import FIXTURE, db_rows, without_cctp_events
 
 
@@ -1173,3 +1174,88 @@ class TestConversionsWithHalfBridges:
         svc, db = self.make_service(db_rows("v2_burn"))
         assert await svc.get_conversions("btc", "ab" * 32) == TxConversions()
         db.get_tx_by_hash.assert_not_awaited()
+
+
+class TestTrxConversionsBySubTx:
+    """On trx, an _I<n> sub-tx is an internal tx of the tx, never the whole
+    tx: the tx has no trace of its own, and its trace rows have no
+    trace_address. Before, every _I<n> of a trace of the tx was taken for the
+    root trace and got all conversions of the tx."""
+
+    TX = "0x" + "cd" * 32
+
+    def make_service(self):
+        tx = {"tx_hash": bytes.fromhex(self.TX[2:]), "block_id": 10, "input": None}
+        trace = {
+            "trace_index": 3,
+            "caller_address": b"\x0b" * 20,
+            "transferto_address": b"\x0c" * 20,
+            "call_value": 5,
+            "call_token_id": None,
+            "note": "call",
+            "rejected": False,
+        }
+        db = MagicMock()
+        db.get_tx_by_hash = AsyncMock(return_value=tx)
+        db.fetch_transaction_traces = AsyncMock(return_value=[trace])
+        db.get_token_configuration = MagicMock(return_value={})
+        return TxsService(db=db, rates_service=make_rates_service(), logger=MagicMock())
+
+    @pytest.mark.parametrize("suffix, kept", [("", 1), ("_T7", 1), ("_I3", 0)])
+    async def test_a_swap_is_kept_for_its_own_transfers(self, suffix, kept):
+        """The swap pays TRX by the tx and buys a token (log 7); the trace
+        _I3 is a third transfer of the tx."""
+        swap = ExternalSwap(
+            fromAddress="0x" + "0a" * 20,
+            toAddress="0x" + "0a" * 20,
+            fromAsset="native",
+            toAsset="0xa614f803b6fd780986a42c78ec9c7f77e6ded13c",
+            fromAmount=10**6,
+            toAmount=300_000,
+            fromPayment=self.TX,
+            toPayment=f"{self.TX}_T7",
+        )
+        svc = self.make_service()
+        with patch(
+            "graphsenselib.db.asynchronous.services.txs_service.get_conversions_from_db",
+            new=AsyncMock(return_value=DetectedConversions((swap,))),
+        ):
+            result = await svc.get_conversions("trx", self.TX + suffix)
+        assert len(result.conversions) == kept
+
+    async def test_a_swap_shows_tron_addresses(self):
+        """The detector reports hex addresses; on trx the conversion rows
+        show the base58 form (T...) of the other endpoints, and "native"
+        stays. Whether an asset is supported is still found from its hex
+        address (tx
+        0x920610dd0784549a1032919b7affb7ec168f81da3ad43ac28a939f8d22132438)."""
+        usdt = "0xa614f803b6fd780986a42c78ec9c7f77e6ded13c"
+        swap = ExternalSwap(
+            fromAddress="0x00f061315b175da0c583a3220642cdc310b76d2a",
+            toAddress="0x00f061315b175da0c583a3220642cdc310b76d2a",
+            fromAsset="native",
+            toAsset=usdt,
+            fromAmount=999999996,
+            toAmount=24835732,
+            fromPayment=self.TX,
+            toPayment=f"{self.TX}_T28",
+        )
+        svc = self.make_service()
+        svc.db.get_token_configuration = MagicMock(
+            return_value={"USDT": {"token_address": bytes.fromhex(usdt[2:])}}
+        )
+        with patch(
+            "graphsenselib.db.asynchronous.services.txs_service.get_conversions_from_db",
+            new=AsyncMock(return_value=DetectedConversions((swap,))),
+        ):
+            result = await svc.get_conversions("trx", self.TX)
+        [row] = result.conversions
+        assert (row.from_address, row.to_address) == (
+            "TA4AxvvaFL52MsSdY3Cs1hQwtUQpErxYcR",
+            "TA4AxvvaFL52MsSdY3Cs1hQwtUQpErxYcR",
+        )
+        assert (row.from_asset, row.to_asset) == (
+            "native",
+            "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        )
+        assert row.from_is_supported_asset and row.to_is_supported_asset

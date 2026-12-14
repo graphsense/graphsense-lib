@@ -66,6 +66,7 @@ PAYMENT = Trace(
     to_address=ETH_FLOW,
     value=730 * 10**18,
     is_call=True,
+    moves_value=True,
     trace_index=754,
     trace_address="0",
 )

@@ -24,9 +24,6 @@ from graphsenselib.defi.swapping.models import ExternalSwap
 from graphsenselib.db.asynchronous.cassandra import Cassandra
 from graphsenselib.defi.models import Trace
 
-# todo What doesnt work yet:
-# Swaps that have a specified to address https://etherscan.io/tx/0x1f76090132cd8b58f7a4f8724141ca500ca65ed84d646aa200bb0dd6ec45503f
-
 logger = logging.getLogger(__name__)
 
 
@@ -236,25 +233,23 @@ async def _conversions_from_logs(
     )
     conversions += bridge_result
 
-    from graphsenselib.defi.swaps import get_swap_from_decoded_logs
+    from graphsenselib.defi.swaps import (
+        get_other_venues,
+        get_swap_from_decoded_logs,
+        get_unlisted_swap_venues,
+    )
 
-    if tx.get("input"):
-        swap_results = get_swap_from_decoded_logs(
-            decoded_log_data,
-            tx_logs_raw_filtered,
-            tx_traces,
-            visualize,
-            transaction_input=tx["input"],
-            cow_protocol=cow_protocol_swaps,
-        )
-    else:
-        swap_results = get_swap_from_decoded_logs(
-            decoded_log_data,
-            tx_logs_raw_filtered,
-            tx_traces,
-            visualize,
-            cow_protocol=cow_protocol_swaps,
-        )
+    swap_results = get_swap_from_decoded_logs(
+        network,
+        decoded_log_data,
+        tx_logs_raw_filtered,
+        tx_traces,
+        visualize,
+        transaction_input=tx["input"] if tx.get("input") else None,
+        cow_protocol=cow_protocol_swaps,
+        unlisted_swap_venues=get_unlisted_swap_venues(tx_logs_raw),
+        other_venues=get_other_venues(tx_logs_raw),
+    )
     conversions += swap_results
 
     if cow_protocol_swaps:

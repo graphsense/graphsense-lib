@@ -319,7 +319,8 @@ async def merged_with_log(halves, paired, rows=(), pair=True):
 
 @pytest.mark.asyncio
 async def test_a_pairing_taken_logs_the_merge():
-    local = {**LOCAL_ROW, "to_asset_transfer": f"{CCTP_BURN}_T694"}
+    # pays what the bridge pays: it is that bridge, and dropped
+    local = {**LOCAL_ROW, "from_asset_transfer": f"{CCTP_BURN}_T694"}
     answer, lines = await merged_with_log([HALF_ROW], [BRIDGE_ROW], [local])
     assert answer == [BRIDGE_ROW]
     ((record, fields),) = lines

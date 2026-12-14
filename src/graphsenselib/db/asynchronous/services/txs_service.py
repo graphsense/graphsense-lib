@@ -12,6 +12,7 @@ from graphsenselib.errors import (
 )
 from graphsenselib.errors.errors import NetworkNotFoundException
 from graphsenselib.utils.accountmodel import hex_to_bytes, strip_0x
+from graphsenselib.utils.address import address_to_user_format
 from graphsenselib.utils.function_call_parser import (
     parse_function_call,
     function_signatures as function_call_signatures,
@@ -558,12 +559,17 @@ class TxsService:
     ) -> ExternalConversion:
         token_config = self.db.get_token_configuration(network)
 
+        # The detector reports hex addresses; on trx the API shows the
+        # base58 form (T...) as all its other endpoints do. "native" stays.
+        def user_format(address: str) -> str:
+            return address_to_user_format(network, address)
+
         return ExternalConversion(
             conversion_type="dex_swap",
-            from_address=swap.fromAddress,
-            to_address=swap.toAddress,
-            from_asset=swap.fromAsset,
-            to_asset=swap.toAsset,
+            from_address=user_format(swap.fromAddress),
+            to_address=user_format(swap.toAddress),
+            from_asset=user_format(swap.fromAsset),
+            to_asset=user_format(swap.toAsset),
             from_amount=hex(swap.fromAmount),
             to_amount=hex(swap.toAmount),
             from_asset_transfer=swap.fromPayment,
@@ -666,9 +672,14 @@ class TxsService:
         conversions_gslib = detected.conversions
 
         # A sub-tx identifier pointing to the root trace of the tx (trace_address == "")
-        # is semantically equivalent to the whole tx, so treat it as such.
+        # is semantically equivalent to the whole tx, so treat it as such. On
+        # trx every trace is an internal tx: the tx has no trace of its own
+        # (and its trace rows no trace_address).
         is_root_trace = False
-        if tx_obj.tx_type is SubTransactionType.InternalTx and is_eth_like(currency):
+        if (
+            tx_obj.tx_type is SubTransactionType.InternalTx
+            and currency.lower() == "eth"
+        ):
             raw_traces = await self.db.fetch_transaction_traces(currency, tx)
             for t in raw_traces:
                 if t.get("trace_index") == tx_obj.sub_index:

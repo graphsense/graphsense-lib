@@ -377,7 +377,7 @@ log_signatures = {
                 {"name": "eth_sold", "type": "uint256", "indexed": True},
                 {"name": "tokens_bought", "type": "uint256", "indexed": True},
             ],
-            "tags": ["uniswap_v1"],
+            "tags": ["uniswap_v1", "swap"],
         },
     ],
     "0x7f4091b46c33e918a0f3aa42307641d17bb67029427a5369e54b353984238705": [
@@ -388,7 +388,7 @@ log_signatures = {
                 {"name": "eth_sold", "type": "uint256", "indexed": True},
                 {"name": "eth_bought", "type": "uint256", "indexed": True},
             ],
-            "tags": ["uniswap_v1"],
+            "tags": ["uniswap_v1", "swap"],
         },
     ],
     "0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822": [
