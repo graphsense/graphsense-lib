@@ -284,6 +284,12 @@ NATIVE_DUST = {"eth": 10**13, "trx": 10**5}
 # asset is no amount it paid or bought (see NetAmount.passed_on).
 PASSED_ON_DIVISOR = 1000
 
+# A swapper's bought asset is minted (its paid asset burned) if the tx mints
+# (burns) at least 1/MADE_OR_DESTROYED_DIVISOR of the amount: no counterparty
+# trades it (see get_swaps_from_flows). A token that burns or mints a share
+# of each transfer, as a tax or a reward, stays a traded asset.
+MADE_OR_DESTROYED_DIVISOR = 2
+
 # The wrapped native coin of a network: WETH, WTRX. Wrapping or unwrapping
 # the native coin is no swap: a swapper's native and wrapped coin are netted
 # as one asset.
@@ -655,19 +661,20 @@ def get_swaps_from_flows(
                 logger.warning(f"No address paid one asset for another, {tx_hash}")
                 return []
             trades.append(split)
-    minted = {
-        flow.asset_class
-        for flow in transfer_asset_flows
-        if flow.from_address.lower() == NULL_ADDRESS
-    }
-    burned = {
-        flow.asset_class
-        for flow in transfer_asset_flows
-        if flow.to_address.lower() == NULL_ADDRESS
-    }
+    minted: Dict[str, int] = {}  # what the tx mints of an asset
+    burned: Dict[str, int] = {}  # what the tx burns of an asset
+    for flow in transfer_asset_flows:
+        cls = flow.asset_class
+        if flow.from_address.lower() == NULL_ADDRESS:
+            minted[cls] = minted.get(cls, 0) + flow.amount
+        if flow.to_address.lower() == NULL_ADDRESS:
+            burned[cls] = burned.get(cls, 0) + flow.amount
     swaps = []
     for from_address, to_address, (paid_asset, paid), (bought_asset, bought) in trades:
-        if bought_asset in minted or paid_asset in burned:
+        if (
+            MADE_OR_DESTROYED_DIVISOR * minted.get(bought_asset, 0) >= bought.amount
+            or MADE_OR_DESTROYED_DIVISOR * burned.get(paid_asset, 0) >= paid.amount
+        ):
             # adding or removing liquidity, staking, a vault deposit: the
             # token contract makes or destroys the asset, no counterparty
             # trades it

@@ -627,6 +627,32 @@ class TestEdgeCaseRegressionConversions(EdgeCaseRegressionTestBase):
         )
 
     @pytest.mark.regression
+    def test_conversions_token_that_burns_a_share_of_a_sale_is_a_swap(self):
+        """The sender sells CBR for TEND through two Uniswap v2 pairs. The CBR
+        token takes 5 % of each transfer: of the 173,419.58 CBR that leave
+        the sender, 4,335.49 are burned, 4,335.49 go to the token contract
+        and 164,748.60 reach the pair.
+
+        The tx burns a small share of the sold asset, so the asset is still
+        traded and the tx has a swap, with the tax in from_amount. An asset
+        counts as burned only when the tx burns half of the paid amount or
+        more. Not a comparison: the deployed API reports the amount that
+        reached the pair.
+        """
+        self.assert_dex_swap(
+            "0x83d799b19c1a542667437e0ff94a1cb572f7b18754fb3071ad2d156ff10c747c",
+            swapper="0x719b83b24c3b2f1bc6a168f965480a5a2e4fad8d",
+            sold=(
+                "0x4ba012f6e411a1be55b98e9e62c3a4ceb16ec88b",
+                173419581375164317532644,
+            ),
+            bought=(
+                "0x1453dbb8a29551ade11d89825ca812e05317eaeb",
+                126880229035803949548,
+            ),
+        )
+
+    @pytest.mark.regression
     def test_conversions_trx_token_for_trx_at_justswap(self):
         """A token for TRX at a JustSwap (SunSwap v1) exchange.
 

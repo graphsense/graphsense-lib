@@ -1027,6 +1027,45 @@ def test_removing_liquidity_is_no_swap():
     assert detect(logs, [call(0, USER, ROUTER)]) == []
 
 
+def test_a_token_that_burns_a_share_of_what_is_sold_is_still_a_swap():
+    """The user sells a token that burns 2.5 % of each transfer and keeps as
+    much as a tax (as in tx
+    0x83d799b19c1a542667437e0ff94a1cb572f7b18754fb3071ad2d156ff10c747c): the
+    pool buys the rest, a swap of all the user paid. Only a token the tx
+    burns most of what the user paid of is no traded asset (see
+    test_removing_liquidity_is_no_swap)."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 950),
+        transfer(11, TOKEN_A, USER, TOKEN_A, 25),
+        transfer(12, TOKEN_A, USER, ZERO, 25),
+        transfer(13, TOKEN_B, POOL, USER, 2000),
+        uniswap_v2_swap(14, POOL, ROUTER, USER),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.fromAddress, swap.fromAsset, swap.fromAmount) == (USER, TOKEN_A, 1000)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 2000)
+
+
+def test_a_token_that_mints_a_share_of_what_is_bought_is_still_a_swap():
+    """The token the user buys mints a reward of 1 % on top of what the pool
+    pays out: the pool sells the rest, a swap. Only a token the tx mints most
+    of what the user got of is no traded asset (see
+    test_adding_liquidity_is_no_swap)."""
+    logs = [
+        transfer(10, TOKEN_A, USER, POOL, 1000),
+        transfer(11, TOKEN_B, POOL, USER, 2000),
+        transfer(12, TOKEN_B, ZERO, USER, 20),
+        uniswap_v2_swap(13, POOL, ROUTER, USER),
+    ]
+
+    [swap] = detect(logs, [call(0, USER, ROUTER)])
+
+    assert (swap.fromAsset, swap.fromAmount) == (TOKEN_A, 1000)
+    assert (swap.toAsset, swap.toAmount) == (TOKEN_B, 2020)
+
+
 def test_a_pool_is_never_the_guessed_swapper():
     """A filler's contract swaps an owner's token at a pool that pays out
     first. Neither the sender nor the called contract swapped, so the swapper
