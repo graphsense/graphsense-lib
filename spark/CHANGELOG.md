@@ -3,6 +3,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [v26.12.0] 2026-12-14
+Image-only release: the jars are built from the same code as v26.09.1.
+### Fixed
+- **The `graphsense-spark` image builds again.** `dlcdn.apache.org` no longer
+  serves Spark 3.5.8; the tarball now comes from `archive.apache.org`. Spark and
+  Hadoop tarballs are verified against the Apache sha512.
+### Security
+- **dsbulk 1.10.0 → 1.11.2** (GitHub release, sha256-verified): jackson 2.13 →
+  2.21, netty 4.1.77 → 4.1.135, newer snappy and logback.
+- **No YARN shuffle service jar in the image** (`/opt/spark/yarn`): only a YARN
+  NodeManager loads it, never the standalone or local mode used here.
+- Image rebuilt with current Ubuntu security updates (apt, curl, brotli,
+  openssl, and the Go stdlib in `pebble`); release tags build without the layer
+  cache so these are always current.
+- The weekly Trivy alarm skips the bundled dsbulk like the Spark/Hadoop jars;
+  its remaining findings need a dsbulk release.
+
 ## [v26.09.1] 2026-09-30
 ### Security
 - **BouncyCastle `bcprov-jdk18on` 1.80 → 1.85.** Clears the four advisories

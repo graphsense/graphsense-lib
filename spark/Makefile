@@ -1,4 +1,4 @@
-RELEASE := 'v26.09.1'
+RELEASE := 'v26.12.0'
 
 all: format lint build
 
