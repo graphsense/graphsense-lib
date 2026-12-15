@@ -117,6 +117,14 @@ _TX_KNOWN_KEYS = frozenset(
         # other, which is why both keys are optional rather than conditional.
         "orchard",
         "ironwood",
+        # NU8 V7 transactions (Zebra 8.0.0+). A V7 coinbase transaction has no
+        # transparent coinbase input; the transaction-level "coinbase" object
+        # replaces vin[].coinbase. "pqvin"/"pqvout" (post-quantum transparent
+        # inputs and outputs, ZIP 273) are omitted when empty; non-empty ones
+        # raise in _reject_pq_transparent until they are modelled.
+        "coinbase",
+        "pqvin",
+        "pqvout",
     }
 )
 
@@ -146,6 +154,27 @@ _TX_BLACKLIST = frozenset(
         "height",
         "in_active_chain",
         "time",
+        # NU8 V7 transactions: per-bundle value summary (ZIP 248), derived
+        # from the bundles this parser reads itself.
+        "valuePoolDeltas",
+    }
+)
+
+# -- V7 coinbase object (tx-level "coinbase", NU8) ---------------------------
+
+_COINBASE_OBJECT_KNOWN_KEYS = frozenset(
+    {
+        "coinbaseData",  # the miner's data, stored as coinbase_param
+    }
+)
+
+_COINBASE_OBJECT_BLACKLIST = frozenset(
+    {
+        "blockHeight",  # same as the block's height
+        "blockSubsidy",  # float ZEC rendering of blockSubsidyZat
+        "blockSubsidyZat",  # subsidy; coinbase input value is not stored
+        "lockboxDeposits",  # subsidy parts going into lockboxes, not outputs
+        "minerPoll",  # miner signalling, no value
     }
 )
 
@@ -369,6 +398,22 @@ def _vpub_zat(joinsplit, key):
             "refusing to drop the shielded amount."
         )
     return amount or 0
+
+
+def _reject_pq_transparent(raw_tx):
+    """Raise on post-quantum transparent inputs or outputs (NU8, ZIP 273).
+
+    A PQ output carries value but no address (a script commitment), and a PQ
+    input spends one. Until both are modelled, dropping them would lose
+    value, so a transaction that has any fails loudly instead.
+    """
+    present = [key for key in ("pqvin", "pqvout") if raw_tx.get(key)]
+    if present:
+        raise ValueError(
+            f"transaction {raw_tx.get('txid')} has {' and '.join(present)} "
+            "(post-quantum transparent I/O), which is not supported yet; "
+            "refusing to drop its value."
+        )
 
 
 def _btc_to_satoshi(value):
@@ -645,11 +690,23 @@ def _parse_btc_block_and_txs(raw_block, network="btc"):
 
     for tx_index, raw_tx in enumerate(raw_txs):
         validate_rpc_fields(raw_tx.keys(), _TX_KNOWN_KEYS, _TX_BLACKLIST, "transaction")
+        _reject_pq_transparent(raw_tx)
         vin = raw_tx.get("vin") or []
         vout = raw_tx.get("vout") or []
 
         # Detect and handle coinbase
         is_coinbase = False
+        # NU8 V7 coinbase: no transparent coinbase input, a tx-level object.
+        coinbase_obj = raw_tx.get("coinbase")
+        if coinbase_obj is not None:
+            validate_rpc_fields(
+                coinbase_obj.keys(),
+                _COINBASE_OBJECT_KNOWN_KEYS,
+                _COINBASE_OBJECT_BLACKLIST,
+                "coinbase",
+            )
+            coinbase_param = coinbase_obj.get("coinbaseData")
+            is_coinbase = True
         inputs = []
         input_idx = 0
         for vin_entry in vin:
