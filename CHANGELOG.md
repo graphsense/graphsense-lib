@@ -12,6 +12,10 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+## [2.26.0] - 2026-12-15
+
+Swap detection on eth and trx finds most swaps by what each address paid and got, and ZEC ingest reads the NU8 V7 transactions of Zebra 8.0.0. The API version stays 2.23.0 (no OpenAPI change, no new Python client).
+
 ### Web API + Python client
 
 #### Changed
@@ -29,6 +33,9 @@ Use one changelog file, but separate entries by track in each release window.
 - **A swap whose bought asset goes into a bridge is no longer dropped when the external backend pairs that bridge.** `GET /{network}/txs/{tx}/conversions` removed every local conversion that named a leg of a paired bridge, so a swap of ETH for USDC that the tx then sends to arb through CCTP lost its `dex_swap` row and kept only the `bridge_tx` row. Without the backend, both rows were returned. A paired bridge now removes only a local row that names one of its legs in the same role (it pays what the bridge pays, or gets what the bridge pays out), which is the bridge itself. A swap whose payout the bridge carries on, or that spends the bridge's payout, stays.
 
 ### Library
+
+#### Changed
+- Dependency updates: uv and setup-uv in CI, and eight minor/patch updates of Python dependencies (fastapi, fastmcp, filelock, pydantic-settings, bitarray, giturlparse, rapidfuzz, ty).
 
 #### Fixed
 - **ZEC ingest reads NU8 V7 transactions (Zebra 8.0.0, Mainnet NU8 at block 3,685,000).** A V7 coinbase transaction has no transparent coinbase input; it is now recognised by its transaction-level `coinbase` object, whose `coinbaseData` becomes the block's `coinbase_param`. `valuePoolDeltas` is accepted and not read. Post-quantum transparent inputs and outputs (`pqvin`, `pqvout`) are not modelled yet: a transaction with any fails the ingest with a clear error instead of losing their value. Before, the first V7 transaction stopped the ingest on the unknown fields.
