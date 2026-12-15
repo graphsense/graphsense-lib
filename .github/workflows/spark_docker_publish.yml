@@ -91,6 +91,10 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # Release tags build without the layer cache, so the `apt-get
+          # upgrade` layer is fresh: a cached one keeps the old packages as
+          # long as the base image digest is unchanged.
+          no-cache: ${{ github.ref_type == 'tag' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

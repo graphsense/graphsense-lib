@@ -37,8 +37,12 @@ jobs:
         include:
           - image: graphsense-lib
             skip-dirs: usr/local/lib/python3.13/site-packages/pyspark/jars
+          # graphsense-spark: the Spark/Hadoop jars are pinned to the cluster's
+          # Spark 3.5.x; dsbulk is a bundled third-party CLI whose jars only a
+          # new dsbulk release can update. Both still show in the build-time
+          # report after each image build.
           - image: graphsense-spark
-            skip-dirs: opt/spark-*/jars,opt/hadoop-*
+            skip-dirs: opt/spark-*/jars,opt/hadoop-*,opt/graphsense/bin/dsbulk-*
     env:
       TAG: ${{ github.event.inputs.tag || 'latest' }}
     steps:
