@@ -28,6 +28,11 @@ Use one changelog file, but separate entries by track in each release window.
 - **More venues are known:** Uniswap v1 exchanges, Carbon DeFi (`TokensTraded`), Ambient (CrocSwapDex) and the Allbridge Core bridge (`TokensSent`, which marks no swap). A swap event that the log signatures do not decode also marks a swap tx. An NFT transfer is no amount of a token, and the ether a contract creation or self-destruct sends counts as a transfer. A WETH-style `Deposit` or `Withdrawal` counts only when the native coin moved.
 - **A swap whose bought asset goes into a bridge is no longer dropped when the external backend pairs that bridge.** `GET /{network}/txs/{tx}/conversions` removed every local conversion that named a leg of a paired bridge, so a swap of ETH for USDC that the tx then sends to arb through CCTP lost its `dex_swap` row and kept only the `bridge_tx` row. Without the backend, both rows were returned. A paired bridge now removes only a local row that names one of its legs in the same role (it pays what the bridge pays, or gets what the bridge pays out), which is the bridge itself. A swap whose payout the bridge carries on, or that spends the bridge's payout, stays.
 
+### Library
+
+#### Fixed
+- **ZEC ingest reads NU8 V7 transactions (Zebra 8.0.0, Mainnet NU8 at block 3,685,000).** A V7 coinbase transaction has no transparent coinbase input; it is now recognised by its transaction-level `coinbase` object, whose `coinbaseData` becomes the block's `coinbase_param`. `valuePoolDeltas` is accepted and not read. Post-quantum transparent inputs and outputs (`pqvin`, `pqvout`) are not modelled yet: a transaction with any fails the ingest with a clear error instead of losing their value. Before, the first V7 transaction stopped the ingest on the unknown fields.
+
 ## [2.25.0] - 2026-12-10
 
 Bridge rows of `GET /{currency}/txs/{tx}/conversions` can name the transfers around their legs, and MCP tool results carry a readable UTC date next to every Unix timestamp.

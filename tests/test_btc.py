@@ -1574,6 +1574,104 @@ class TestZcashShieldedFieldValidation:
         assert with_flag == without
 
 
+class TestZcashNu8V7Transactions:
+    """NU8 (Mainnet block 3,685,000, Zebra 8.0.0) V7 transaction shapes.
+
+    Synthetic: modelled on Zebra 8.0.0's RPC types
+    (zebra-rpc/src/methods/types/transaction.rs), no V7 block exists yet.
+    """
+
+    def _block(self, tx):
+        return {
+            "hash": "nu8block",
+            "height": 3_685_000,
+            "time": 1797483600,
+            "version": 4,
+            "merkleroot": "merkle",
+            "nonce": "00",
+            "bits": "1c0168fd",
+            "tx": [tx],
+        }
+
+    def _v7_coinbase(self, **extra):
+        tx = {
+            "txid": "v7coinbase",
+            "size": 200,
+            "version": 7,
+            "locktime": 0,
+            "expiryheight": 3_685_000,
+            "vin": [],
+            "vout": [
+                {
+                    "value": 1.25,
+                    "valueZat": 125_000_000,
+                    "n": 0,
+                    "scriptPubKey": {
+                        "asm": "",
+                        "hex": "76a914",
+                        "type": "pubkeyhash",
+                        "addresses": ["t1miner"],
+                    },
+                }
+            ],
+            "vjoinsplit": [],
+            "vShieldedSpend": [],
+            "vShieldedOutput": [],
+            "valuePoolDeltas": [
+                {
+                    "bundleType": 1,
+                    "bundleVariant": 0,
+                    "value": 1.5625,
+                    "valueZat": 156_250_000,
+                }
+            ],
+            "coinbase": {
+                "blockHeight": 3_685_000,
+                "blockSubsidy": 1.5625,
+                "blockSubsidyZat": 156_250_000,
+                "lockboxDeposits": [
+                    {"lockboxId": 0, "value": 0.3125, "valueZat": 31_250_000}
+                ],
+                "coinbaseData": "0388393800",
+            },
+        }
+        tx.update(extra)
+        return tx
+
+    def test_v7_coinbase_is_detected_from_the_coinbase_object(self):
+        _, txs = _parse_btc_block_and_txs(
+            self._block(self._v7_coinbase()), network="zec"
+        )
+        tx = txs[0]
+        assert tx["is_coinbase"] is True
+        assert tx["inputs"] == []
+        assert [o["value"] for o in tx["outputs"]] == [125_000_000]
+        assert tx["fee"] == 0
+
+    def test_v7_coinbase_data_becomes_the_coinbase_param(self):
+        block, _ = _parse_btc_block_and_txs(
+            self._block(self._v7_coinbase()), network="zec"
+        )
+        assert block["coinbase_param"] == "0388393800"
+
+    def test_unknown_coinbase_object_field_fails(self):
+        tx = self._v7_coinbase()
+        tx["coinbase"]["newField"] = 1
+        with pytest.raises(ValueError):
+            _parse_btc_block_and_txs(self._block(tx), network="zec")
+
+    @pytest.mark.parametrize("key", ["pqvin", "pqvout"])
+    def test_pq_transparent_io_fails_loudly(self, key):
+        tx = self._v7_coinbase(**{key: [{"n": 1}]})
+        with pytest.raises(ValueError, match=key):
+            _parse_btc_block_and_txs(self._block(tx), network="zec")
+
+    def test_empty_pq_lists_are_accepted(self):
+        tx = self._v7_coinbase(pqvin=[], pqvout=[])
+        _, txs = _parse_btc_block_and_txs(self._block(tx), network="zec")
+        assert txs[0]["is_coinbase"] is True
+
+
 class TestResolveUnresolvedInputs:
     """Tests for _resolve_unresolved_inputs (v2 getrawtransaction fallback)."""
 
