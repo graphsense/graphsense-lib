@@ -12,19 +12,17 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+## [2.27.0] - 2026-12-17
+
+`sync pause` and `sync resume` take several networks in one call, and `sync pause --wait` and `sync status` no longer take minutes on a large Redis. The API version stays 2.23.0 (no OpenAPI change, no new Python client).
+
 ### Library
 
-- `sync pause` and `sync resume` take `-c` several times. `pause --wait`
-  pauses all given networks first, then waits for their running cycles in
-  parallel (one line per network as it finishes, with the time waited) and
-  shows their status once. Before, pausing six networks took twelve CLI
-  starts of a few seconds each.
-- `sync status` and `sync pause --wait` no longer take minutes when the sync
-  shares a large Redis: listing the daemon heartbeats scanned every key with
-  SCAN's default COUNT of 10 (~900k round trips at ~9M keys, ~4 min per
-  call; `pause --wait` and the status each did it once per network). It now
-  scans with COUNT 10000 and reads the heartbeats with one MGET, and
-  `pause --wait` lists the daemons once per poll for all networks.
+#### Added
+- **`sync pause` and `sync resume` take `-c` several times.** `pause --wait` pauses all given networks first, then waits for their running cycles in parallel (one line per network as it finishes, with the time waited) and shows their status once. Before, pausing six networks took twelve CLI starts.
+
+#### Fixed
+- **`sync status` and `sync pause --wait` no longer take minutes when the sync shares a large Redis.** Listing the daemon heartbeats scanned every key with SCAN's default COUNT of 10 (~900k round trips at ~9M keys, ~4 min per call, and `pause --wait` did it per network). It now scans with COUNT 10000 and reads the heartbeats with one MGET; `pause --wait` lists the daemons once per poll for all networks.
 
 ## [2.26.1] - 2026-12-17
 
