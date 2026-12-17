@@ -152,6 +152,70 @@ def test_pause_wait_stops_when_pause_is_lifted(tmp_path, monkeypatch):
     assert "no longer paused" in r.output
 
 
+CONFIG_TWO = (
+    CONFIG.replace("CHANNEL", "stable")
+    .replace(
+        "    sync:\n",
+        """      btc:
+        raw_keyspace_name: btc_raw
+        transformed_keyspace_name: btc_transformed
+        schema_type: utxo
+        ingest_config: {node_reference: "http://127.0.0.1:1"}
+    sync:
+""",
+    )
+    .replace(
+        "        zec: {channel: stable}",
+        "        zec: {channel: stable}\n        btc: {channel: stable}",
+    )
+)
+
+
+def test_pause_many_waits_for_all_in_parallel(tmp_path, monkeypatch):
+    import threading
+
+    from graphsenselib.sync.state import FileStateStore
+
+    cfg = tmp_path / "gs.yaml"
+    cfg.write_text(CONFIG_TWO)
+    monkeypatch.setattr("graphsenselib.sync.cli.FILE_STATE_DIR", str(tmp_path / "st"))
+    monkeypatch.setattr("graphsenselib.sync.cli._WAIT_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(
+        "graphsenselib.sync.cli._wal_state", lambda env, network, ks: "empty"
+    )
+    store = FileStateStore(str(tmp_path / "st" / "dev"))
+    # two daemons: btc busy in one, zec idle
+    store.announce_daemon("d1", {"channel": "stable", "running": ["btc"]})
+    store.announce_daemon("d2", {"channel": "stable", "running": []})
+    threading.Timer(
+        0.3, lambda: store.announce_daemon("d1", {"channel": "stable", "running": []})
+    ).start()
+
+    base = ["--config-file", str(cfg), "sync"]
+    r = CliRunner().invoke(
+        cli,
+        base
+        + ["pause", "-e", "dev", "-c", "zec", "-c", "BTC"]
+        + ["--reason", "redis", "--wait"],
+    )
+    assert r.exit_code == 0, r.output
+    assert "Paused dev/zec" in r.output and "Paused dev/btc" in r.output
+    # zec reported at once, before the wait for btc
+    assert r.output.index("No zec job running.") < r.output.index(
+        "Waiting for the running btc cycle to finish"
+    )
+    assert "No btc job running (waited" in r.output
+    assert store.get_pause("zec")["reason"] == "redis"
+    assert store.get_pause("btc")["reason"] == "redis"
+
+    r = CliRunner().invoke(
+        cli, base + ["resume", "-e", "dev", "-c", "zec", "-c", "btc"]
+    )
+    assert r.exit_code == 0, r.output
+    assert "Resumed dev/zec." in r.output and "Resumed dev/btc." in r.output
+    assert store.get_pause("zec") is None and store.get_pause("btc") is None
+
+
 def test_fmt_build():
     from graphsenselib.sync.cli import _fmt_build
 

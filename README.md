@@ -840,6 +840,9 @@ graphsense-cli sync status -e prod
 graphsense-cli sync pause -e prod -c zec --reason "node resync" --for 6h
 graphsense-cli sync resume -e prod -c zec
 graphsense-cli sync run -e prod --once -c zec   # one cycle, then exit
+# several networks in one call; --wait waits for all running cycles in parallel
+graphsense-cli sync pause -e prod -c btc -c eth -c zec --reason "redis restart" --wait
+graphsense-cli sync resume -e prod -c btc -c eth -c zec
 ```
 
 ```

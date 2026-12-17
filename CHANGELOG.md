@@ -12,6 +12,14 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+### Library
+
+- `sync pause` and `sync resume` take `-c` several times. `pause --wait`
+  pauses all given networks first, then waits for their running cycles in
+  parallel (one line per network as it finishes, with the time waited) and
+  shows their status once. Before, pausing six networks took twelve CLI
+  starts of a few seconds each.
+
 ## [2.26.1] - 2026-12-17
 
 ZEC ingest reads the post-quantum transparent inputs and outputs of NU8, and a failed Slack notification no longer writes the webhook URL into the logs. The API version stays 2.23.0 (no OpenAPI change, no new Python client).

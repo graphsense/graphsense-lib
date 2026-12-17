@@ -4,13 +4,13 @@ import re
 import sys
 import time
 from datetime import datetime, timezone
-from typing import Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import click
 from rich.markup import escape
 
-from ..cli.common import require_currency, require_environment
-from ..config import get_config
+from ..cli.common import require_environment
+from ..config import get_config, supported_base_currencies
 from ..config.config import DEFAULT_SYNC_CHANNEL
 from ..utils.console import console
 
@@ -135,13 +135,14 @@ def status(env: str):
     _print_status(env, _store(env))
 
 
-def _print_status(env: str, store, only: Optional[str] = None):
-    """Daemons as two lines each, then one block per network."""
+def _print_status(env: str, store, only: Optional[Sequence[str]] = None):
+    """Daemons as two lines each, then one block per network (only those in
+    `only`, if given)."""
     environment = get_config().get_environment(env)
     sync_cfg = environment.sync
     networks = sorted(sync_cfg.networks) if sync_cfg else []
     if only is not None:
-        networks = [n for n in networks if n == only]
+        networks = [n for n in networks if n in only]
 
     daemons = sorted(store.list_daemons())
     n = len(daemons)
@@ -304,25 +305,36 @@ def _running_somewhere(store, network: str) -> bool:
     return any(network in info.get("running", []) for _, info in store.list_daemons())
 
 
-def _pause_target(currency: Optional[str], task: Optional[str]) -> Tuple[str, str]:
-    """(state-store key, what to call it) of a pause/resume target."""
+def _pause_targets(
+    currencies: Sequence[str], task: Optional[str]
+) -> List[Tuple[str, str]]:
+    """(state-store key, what to call it) of each pause/resume target."""
     from .scheduler import task_key
 
-    if (currency is None) == (task is None):
+    if bool(currencies) == (task is not None):
         raise click.UsageError("Give either -c/--currency or --task.")
     if task is not None:
-        return task_key(task), f"task {task}"
-    return currency, currency
+        return [(task_key(task), f"task {task}")]
+    return [(c, c) for c in dict.fromkeys(c.lower() for c in currencies)]
 
 
 _task_option = click.option(
     "--task", default=None, help="A sync.tasks entry instead of a network."
 )
 
+_currencies_option = click.option(
+    "--currency",
+    "-c",
+    "currencies",
+    multiple=True,
+    type=click.Choice(supported_base_currencies, case_sensitive=False),
+    help="Network to work on; repeat for several.",
+)
+
 
 @sync.command("pause")
 @require_environment()
-@require_currency(required=False)
+@_currencies_option
 @_task_option
 @click.option("--reason", required=True, help="Shown in `sync status` and alerts.")
 @click.option(
@@ -335,43 +347,62 @@ _task_option = click.option(
 @click.option(
     "--wait",
     is_flag=True,
-    help="Wait until the running cycle (if any) has finished, then show the "
-    "network's status, WAL check included. Ctrl-C stops waiting; the pause stays.",
+    help="Wait until the running cycles (if any) of all given networks have "
+    "finished, then show their status, WAL check included. Ctrl-C stops "
+    "waiting; the pauses stay.",
 )
 def pause(
     env: str,
-    currency: Optional[str],
+    currencies: Tuple[str, ...],
     task: Optional[str],
     reason: str,
     duration: Optional[str],
     wait: bool,
 ):
-    """Stop starting new jobs for a network or task. A running job finishes
-    first."""
-    key, what = _pause_target(currency, task)
+    """Stop starting new jobs for networks or a task. A running job finishes
+    first. With several -c, all are paused at once and --wait waits for all of
+    them in parallel."""
+    targets = _pause_targets(currencies, task)
     seconds = _parse_duration(duration) if duration else None
     by = os.environ.get("USER") or "unknown"
     store = _store(env)
-    store.pause(key, reason, by=by, seconds=seconds)
-    console.print(
-        f"Paused {env}/{what}"
-        + (f" for {duration}" if duration else " until resumed")
-        + ". A job already running finishes first."
-    )
+    for key, what in targets:
+        store.pause(key, reason, by=by, seconds=seconds)
+        console.print(
+            f"Paused {env}/{what}"
+            + (f" for {duration}" if duration else " until resumed")
+            + ". A job already running finishes first."
+        )
     if not wait:
         return
-    if _running_somewhere(store, key):
-        run = "job" if task is not None else "cycle"
-        console.print(f"Waiting for the running {what} {run} to finish ...")
-        while _running_somewhere(store, key):
+    run = "job" if task is not None else "cycle"
+    busy = {key: what for key, what in targets if _running_somewhere(store, key)}
+    for key, what in targets:
+        if key not in busy:
+            console.print(f"No {what} job running.")
+    if busy:
+        console.print(
+            f"Waiting for the running {', '.join(busy.values())} "
+            f"{run}{'s' if len(busy) > 1 else ''} to finish ..."
+        )
+    started = time.monotonic()
+    while busy:
+        time.sleep(_WAIT_POLL_SECONDS)
+        for key, what in list(busy.items()):
             if store.get_pause(key) is None:
                 # expired (--for) or resumed meanwhile: jobs start again
                 console.print(f"{env}/{what} is no longer paused, stopped waiting.")
                 return
-            time.sleep(_WAIT_POLL_SECONDS)
-    console.print(f"No {what} job running.")
-    if currency is not None:
-        _print_status(env, store, only=currency)
+            if not _running_somewhere(store, key):
+                del busy[key]
+                waited = _fmt_seconds(time.monotonic() - started)
+                console.print(f"No {what} job running (waited {waited}).")
+    if currencies:
+        _print_status(env, store, only=[key for key, _ in targets])
+
+
+def _fmt_seconds(seconds: float) -> str:
+    return f"{seconds:.0f}s" if seconds < 60 else _fmt_duration(seconds)
 
 
 _WAIT_POLL_SECONDS = 2
@@ -379,15 +410,16 @@ _WAIT_POLL_SECONDS = 2
 
 @sync.command("resume")
 @require_environment()
-@require_currency(required=False)
+@_currencies_option
 @_task_option
-def resume(env: str, currency: Optional[str], task: Optional[str]):
-    """Lift a pause (also one set by the reorg check)."""
-    key, what = _pause_target(currency, task)
-    if _store(env).resume(key):
-        console.print(f"Resumed {env}/{what}.")
-    else:
-        console.print(f"{env}/{what} was not paused.")
+def resume(env: str, currencies: Tuple[str, ...], task: Optional[str]):
+    """Lift pauses (also one set by the reorg check)."""
+    store = _store(env)
+    for key, what in _pause_targets(currencies, task):
+        if store.resume(key):
+            console.print(f"Resumed {env}/{what}.")
+        else:
+            console.print(f"{env}/{what} was not paused.")
 
 
 _DURATION = re.compile(r"^(\d+)([smhd])$")
