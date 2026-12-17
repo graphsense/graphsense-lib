@@ -21,6 +21,8 @@ from graphsenselib.ingest.rpc_utxo import (
     _tx_version_to_int32,
 )
 
+from graphsenselib.utils.zcash_pq import pq_lookup_string
+
 from .ingest import resources as ingest_resources
 
 
@@ -1486,9 +1488,7 @@ class TestZcashShieldedFieldValidation:
         before that, every block from a 7.2.0 node failed validation.
         """
         raw = copy.deepcopy(load_zcash_block(3_479_000))
-        expected = _parse_btc_block_and_txs(
-            copy.deepcopy(raw), network="zec"
-        )
+        expected = _parse_btc_block_and_txs(copy.deepcopy(raw), network="zec")
         raw["nsmValueBalance"] = {
             "id": "nsm",
             "chainValue": 368.5844552,
@@ -1660,11 +1660,150 @@ class TestZcashNu8V7Transactions:
         with pytest.raises(ValueError):
             _parse_btc_block_and_txs(self._block(tx), network="zec")
 
-    @pytest.mark.parametrize("key", ["pqvin", "pqvout"])
-    def test_pq_transparent_io_fails_loudly(self, key):
-        tx = self._v7_coinbase(**{key: [{"n": 1}]})
-        with pytest.raises(ValueError, match=key):
+    # Zebra 8.0.0's snapshot v7_pq_transaction (zebra-rpc
+    # src/methods/types/transaction/snapshots/v7_pq_transaction.snap): two
+    # legacy outputs, two PQ outputs (n = 2, 3), one PQ input.
+    PQ_ONE = "aa" * 32
+    PQ_TWO = "bb" * 32
+
+    def _pq_output(self, n, commitment, zat):
+        return {
+            "commitment": commitment,
+            "format": 0,
+            "n": n,
+            "parameterSet": "bonsai",
+            "scheme": 1,
+            "value": zat / 1e8,
+            "valueZat": zat,
+        }
+
+    def _v7_pq_tx(self, pqvin_prevout=None):
+        pqvin = {
+            "scriptSig": {"hex": "050102030405"},
+            "sequence": 7,
+            "txid": "02" * 32,
+            "vout": 3,
+        }
+        if pqvin_prevout is not None:
+            pqvin["prevout"] = pqvin_prevout
+        return {
+            "txid": "5471835d99546288790e06c9e361eb23ad9dc9954eb076836fbf356bef3c46d5",
+            "size": 230,
+            "version": 7,
+            "locktime": 0,
+            "expiryheight": 1000,
+            "vin": [
+                {
+                    "scriptSig": {"asm": "1", "hex": "51"},
+                    "sequence": 4294967295,
+                    "txid": "01" * 32,
+                    "vout": 0,
+                }
+            ],
+            "vout": [
+                {
+                    "n": n,
+                    "scriptPubKey": {"asm": "1", "hex": "51", "type": "nonstandard"},
+                    "value": zat / 1e8,
+                    "valueZat": zat,
+                }
+                for n, zat in ((0, 40_000), (1, 30_000))
+            ],
+            "pqvin": [pqvin],
+            "pqvout": [
+                self._pq_output(2, self.PQ_ONE, 20_000),
+                self._pq_output(3, self.PQ_TWO, 10_000),
+            ],
+            "orchard": {"actions": [], "valueBalance": 0.0, "valueBalanceZat": 0},
+            "vjoinsplit": [],
+            "vShieldedSpend": [],
+            "vShieldedOutput": [],
+            "valueBalance": 0.0,
+            "valueBalanceZat": 0,
+            "valuePoolDeltas": [],
+        }
+
+    def test_pq_outputs_follow_the_legacy_outputs(self):
+        _, txs = _parse_btc_block_and_txs(self._block(self._v7_pq_tx()), network="zec")
+        outputs = txs[0]["outputs"]
+        assert [o["index"] for o in outputs] == [0, 1, 2, 3]
+        assert [o["value"] for o in outputs] == [40_000, 30_000, 20_000, 10_000]
+        assert txs[0]["output_value"] == 100_000
+        assert [o["type"] for o in outputs[2:]] == ["pq_p2sh", "pq_p2sh"]
+        assert outputs[2]["addresses"] == [
+            pq_lookup_string(1, bytes.fromhex(self.PQ_ONE))
+        ]
+        assert outputs[3]["addresses"] == [
+            pq_lookup_string(1, bytes.fromhex(self.PQ_TWO))
+        ]
+        assert outputs[2]["addresses"][0].startswith("tu1")
+
+    def test_pq_input_without_prevout_is_left_for_resolution(self):
+        _, txs = _parse_btc_block_and_txs(self._block(self._v7_pq_tx()), network="zec")
+        pq_in = txs[0]["inputs"][1]
+        assert pq_in["index"] == 1
+        assert pq_in["spent_transaction_hash"] == "02" * 32
+        assert pq_in["spent_output_index"] == 3
+        assert pq_in["script_hex"] == "050102030405"
+        assert pq_in["value"] is None and pq_in["addresses"] == []
+
+    def test_pq_input_with_prevout_has_value_and_address(self):
+        prevout = {
+            "generated": False,
+            "height": 999,
+            "value": 0.0001,
+            "parameterSet": "bonsai",
+            "format": 0,
+            "scheme": 1,
+            "commitment": self.PQ_TWO,
+        }
+        _, txs = _parse_btc_block_and_txs(
+            self._block(self._v7_pq_tx(pqvin_prevout=prevout)), network="zec"
+        )
+        pq_in = txs[0]["inputs"][1]
+        assert pq_in["value"] == 10_000
+        assert pq_in["type"] == "pq_p2sh"
+        assert pq_in["addresses"] == [pq_lookup_string(1, bytes.fromhex(self.PQ_TWO))]
+
+    @pytest.mark.parametrize("where", ["pqvout", "pqvin", "pqvin.prevout"])
+    def test_unknown_pq_field_fails(self, where):
+        prevout = {"value": 0.0001, "format": 0, "scheme": 1, "commitment": self.PQ_ONE}
+        tx = self._v7_pq_tx(pqvin_prevout=prevout)
+        target = {
+            "pqvout": tx["pqvout"][0],
+            "pqvin": tx["pqvin"][0],
+            "pqvin.prevout": tx["pqvin"][0]["prevout"],
+        }[where]
+        target["newField"] = 1
+        with pytest.raises(ValueError, match="newField"):
             _parse_btc_block_and_txs(self._block(tx), network="zec")
+
+    def test_pq_output_without_value_zat_fails(self):
+        tx = self._v7_pq_tx()
+        del tx["pqvout"][0]["valueZat"]
+        with pytest.raises(ValueError, match="valueZat"):
+            _parse_btc_block_and_txs(self._block(tx), network="zec")
+
+    def test_pq_output_with_unnamed_lock_fails(self):
+        tx = self._v7_pq_tx()
+        tx["pqvout"][0]["format"] = 1
+        with pytest.raises(ValueError, match="PQ lock"):
+            _parse_btc_block_and_txs(self._block(tx), network="zec")
+
+    def test_pq_input_resolves_from_a_pq_output_via_getrawtransaction(self):
+        """verbosity 2: the spent tx's pqvout is read like its vout."""
+        spent = self._v7_pq_tx()
+        spent["txid"] = "02" * 32
+        exp = TestResolveUnresolvedInputs()._make_exporter()
+        exp.network = "zec"
+        exp.client = FakeRpcClient({spent["txid"]: spent})
+        _, txs = _parse_btc_block_and_txs(self._block(self._v7_pq_tx()), network="zec")
+        txs[0]["inputs"] = [txs[0]["inputs"][1]]  # only the PQ input
+        exp._resolve_unresolved_inputs(txs)
+        pq_in = txs[0]["inputs"][0]
+        assert pq_in["value"] == 10_000
+        assert pq_in["type"] == "pq_p2sh"
+        assert pq_in["addresses"] == [pq_lookup_string(1, bytes.fromhex(self.PQ_TWO))]
 
     def test_empty_pq_lists_are_accepted(self):
         tx = self._v7_coinbase(pqvin=[], pqvout=[])

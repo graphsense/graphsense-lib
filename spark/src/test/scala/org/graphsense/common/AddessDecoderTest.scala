@@ -195,6 +195,17 @@ class TestAddressDecoder extends AnyFunSuite {
       "btc",
       "nonstandard08348844dbe5a6ef742b5e64407d8462b3c472b0",
       "cb3cb7e25ca8976a012441492451689a91a51e9a88143986a47145048a091470e61271480e6040"
+    ),
+    (
+      "zec",
+      "t1LEhsLv5W5USqfzyvJrAiRFV9qbehtBYKP",
+      "d0150ea7353615e15c6b19fae764b22aa64f749c639a9d0b8135c0"
+    ),
+    // ZEC NU8 post-quantum output lookup string (tu1, bech32 alphabet)
+    (
+      "zec",
+      "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+      "31d8853da78e5cc6c709045240611a80f61c5965136983525473856d668e60e70c1973da0c70c581269939b1d411231e09124f04a3487524d639168465b60864c74d615200"
     )
   )
 

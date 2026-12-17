@@ -165,6 +165,7 @@ class AddressConverterBtcLike(AddressConverter):
             assert self.base58codec.decode_bitarray(self.bech32_prefix_bit) in [
                 "YCRa",
                 "ZRa",
+                "CVa",  # tu1 (ZEC PQ lookup strings); t-addresses start t1/t3
             ], (
                 "if new bech prefixes are added make sure that there are no possible "
                 "collisions with other addresses e.g. ZRa is the base58 "
@@ -175,6 +176,7 @@ class AddressConverterBtcLike(AddressConverter):
             assert self.base62codec.decode_bitarray(self.bech32_prefix_bit) in [
                 "VBOX",
                 "WOX",
+                "BSX",  # tu1
             ], (
                 "Collision check for bech32 prefix against base62 failed."
                 "Make sure the decoded prefix is not a valid btc address and add here"
@@ -306,8 +308,10 @@ converters = {
     "bch": AddressConverterBchWithNonstandardFallback(
         non_standard_fallback_prefixes=["bc1"]
     ),
+    # tu1: the lookup strings of NU8 post-quantum transparent outputs
+    # (utils/zcash_pq.py), the only bech32 strings ZEC ingest stores.
     "zec": AddressConverterBtcLike(
-        bech32_prefix=None, nonstandard_prefix="nonstandard"
+        bech32_prefix="tu1", nonstandard_prefix="nonstandard"
     ),
 }
 
@@ -845,8 +849,9 @@ def validate_zec_address(address: str) -> bool:
             return body is not None and len(body) == 43
 
     # Unified addresses (ZIP-316): bech32m over an F4Jumbled body, so only
-    # the checksum can be checked offline
-    for hrp in ("u", "utest"):
+    # the checksum can be checked offline. "tu"/"tutest" are Revision 2 UAs,
+    # the lookup strings of NU8 post-quantum transparent outputs.
+    for hrp in ("u", "utest", "tu", "tutest"):
         if lowered.startswith(hrp + "1"):
             decoded = bech32_data(address, hrp)
             return decoded is not None and decoded[0] == "bech32m"

@@ -230,6 +230,7 @@ _address_types = {  # based on BlockSci values (type 0 .. 10)
     "witness_v1_taproot": 11,
     "shielded": 12,
     "anchor": 13,
+    "pq_p2sh": 14,  # ZEC NU8 post-quantum transparent output (ZIP 273)
 }
 
 # Inverse of _address_types; for aliased ints the first name wins.

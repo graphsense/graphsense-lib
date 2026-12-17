@@ -17,7 +17,9 @@ object AddressDecoder {
 
   val bech32Prefix = Map(
     ("btc", bytesFromHex("859880")),
-    ("ltc", bytesFromHex("80c662"))
+    ("ltc", bytesFromHex("80c662")),
+    // tu1: lookup strings of ZEC NU8 post-quantum transparent outputs
+    ("zec", bytesFromHex("31d880"))
   )
 
   val nonstandardPrefix = bytesFromHex("cb3cb7e25ca8976a00")

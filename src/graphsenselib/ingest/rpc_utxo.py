@@ -23,6 +23,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from graphsenselib.ingest.rpc_eth import BatchRpcClient, validate_rpc_fields
 from graphsenselib.utils.pubkey_to_address import base58check_encode, hash160
+from graphsenselib.utils.zcash_pq import pq_lookup_string
 
 logger = logging.getLogger(__name__)
 
@@ -120,8 +121,8 @@ _TX_KNOWN_KEYS = frozenset(
         # NU8 V7 transactions (Zebra 8.0.0+). A V7 coinbase transaction has no
         # transparent coinbase input; the transaction-level "coinbase" object
         # replaces vin[].coinbase. "pqvin"/"pqvout" (post-quantum transparent
-        # inputs and outputs, ZIP 273) are omitted when empty; non-empty ones
-        # raise in _reject_pq_transparent until they are modelled.
+        # inputs and outputs, ZIP 273) are omitted when empty; see
+        # _parse_pq_input and _parse_pq_output.
         "coinbase",
         "pqvin",
         "pqvout",
@@ -400,20 +401,97 @@ def _vpub_zat(joinsplit, key):
     return amount or 0
 
 
-def _reject_pq_transparent(raw_tx):
-    """Raise on post-quantum transparent inputs or outputs (NU8, ZIP 273).
+# -- post-quantum transparent I/O (NU8, ZIP 273) ----------------------------
+#
+# A PQ output has no script: it carries a lock (format, scheme, 32-byte
+# commitment to the spending script) and is stored under the lock's canonical
+# lookup string (``tu1...``, see utils/zcash_pq.py), the name Zebra's address
+# RPCs use. Its index follows the legacy outputs (PQ output j of a tx with k
+# legacy outputs has n = k + j), so a PQ input spends it through the usual
+# (txid, vout) outpoint.
 
-    A PQ output carries value but no address (a script commitment), and a PQ
-    input spends one. Until both are modelled, dropping them would lose
-    value, so a transaction that has any fails loudly instead.
+ADDRESS_TYPE_PQ_P2SH = "pq_p2sh"
+
+_PQ_LOCK_KNOWN_KEYS = frozenset({"format", "scheme", "commitment"})
+# parameterSet is the name of the scheme byte (e.g. "bonsai"), derived from it.
+_PQ_LOCK_BLACKLIST = frozenset({"parameterSet"})
+
+_PQ_VOUT_KNOWN_KEYS = _PQ_LOCK_KNOWN_KEYS | {"valueZat", "n"}
+_PQ_VOUT_BLACKLIST = _PQ_LOCK_BLACKLIST | {"value"}  # float of valueZat
+
+_PQ_VIN_KNOWN_KEYS = frozenset({"txid", "vout", "scriptSig", "sequence", "prevout"})
+_PQ_VIN_BLACKLIST = frozenset()
+
+_PQ_SCRIPT_SIG_KNOWN_KEYS = frozenset({"hex"})
+
+# PqPrevout carries the value as a float only (no valueZat), like the legacy
+# prevout; generated/height say where the spent output was created.
+_PQ_PREVOUT_KNOWN_KEYS = _PQ_LOCK_KNOWN_KEYS | {"value"}
+_PQ_PREVOUT_BLACKLIST = _PQ_LOCK_BLACKLIST | {"generated", "height"}
+
+
+def _pq_address(lock, context):
+    """Canonical lookup string of a PQ lock dict (format, scheme, commitment)."""
+    try:
+        commitment = bytes.fromhex(lock["commitment"])
+        return pq_lookup_string(lock["scheme"], commitment, "main", lock["format"])
+    except (KeyError, TypeError, ValueError) as e:
+        raise ValueError(f"{context}: cannot name the PQ lock {lock!r}: {e}") from e
+
+
+def _parse_pq_output(entry):
+    """Parse a pqvout entry to an output dict like _parse_output's."""
+    validate_rpc_fields(entry.keys(), _PQ_VOUT_KNOWN_KEYS, _PQ_VOUT_BLACKLIST, "pqvout")
+    value = entry.get("valueZat")
+    if value is None:
+        raise ValueError("pqvout has no valueZat; refusing to drop the amount.")
+    return {
+        "index": entry.get("n"),
+        "script_asm": None,
+        "script_hex": None,
+        "required_signatures": None,
+        "type": ADDRESS_TYPE_PQ_P2SH,
+        "addresses": [_pq_address(entry, "pqvout")],
+        "value": value,
+    }
+
+
+def _parse_pq_input(entry, index):
+    """Parse a pqvin entry to an input dict like _parse_input's.
+
+    Without a prevout (verbosity 2) value and address stay None/empty and
+    are resolved like any other input, from the spent tx's pqvout.
     """
-    present = [key for key in ("pqvin", "pqvout") if raw_tx.get(key)]
-    if present:
-        raise ValueError(
-            f"transaction {raw_tx.get('txid')} has {' and '.join(present)} "
-            "(post-quantum transparent I/O), which is not supported yet; "
-            "refusing to drop its value."
+    validate_rpc_fields(entry.keys(), _PQ_VIN_KNOWN_KEYS, _PQ_VIN_BLACKLIST, "pqvin")
+    script_sig = entry.get("scriptSig") or {}
+    validate_rpc_fields(
+        script_sig.keys(), _PQ_SCRIPT_SIG_KNOWN_KEYS, frozenset(), "pqvin.scriptSig"
+    )
+    input_dict = {
+        "index": index,
+        "spent_transaction_hash": entry.get("txid"),
+        "spent_output_index": entry.get("vout"),
+        "script_asm": None,
+        "script_hex": script_sig.get("hex"),
+        "sequence": entry.get("sequence"),
+        "required_signatures": None,
+        "type": None,
+        "addresses": [],
+        "value": None,
+        "txinwitness": None,
+    }
+    prevout = entry.get("prevout")
+    if prevout:
+        validate_rpc_fields(
+            prevout.keys(),
+            _PQ_PREVOUT_KNOWN_KEYS,
+            _PQ_PREVOUT_BLACKLIST,
+            "pqvin.prevout",
         )
+        input_dict["value"] = _btc_to_satoshi(prevout.get("value"))
+        input_dict["addresses"] = [_pq_address(prevout, "pqvin.prevout")]
+        input_dict["type"] = ADDRESS_TYPE_PQ_P2SH
+    return input_dict
 
 
 def _btc_to_satoshi(value):
@@ -690,7 +768,6 @@ def _parse_btc_block_and_txs(raw_block, network="btc"):
 
     for tx_index, raw_tx in enumerate(raw_txs):
         validate_rpc_fields(raw_tx.keys(), _TX_KNOWN_KEYS, _TX_BLACKLIST, "transaction")
-        _reject_pq_transparent(raw_tx)
         vin = raw_tx.get("vin") or []
         vout = raw_tx.get("vout") or []
 
@@ -719,8 +796,15 @@ def _parse_btc_block_and_txs(raw_block, network="btc"):
             else:
                 inputs.append(_parse_input(vin_entry, input_idx, network))
                 input_idx += 1
+        # NU8 PQ inputs and outputs: right after the legacy ones, so a PQ
+        # output keeps its index n = k + j and the shielded pseudo-I/O below
+        # still comes last.
+        for pq_entry in raw_tx.get("pqvin") or []:
+            inputs.append(_parse_pq_input(pq_entry, input_idx))
+            input_idx += 1
 
         outputs = [_parse_output(v, network) for v in vout]
+        outputs.extend(_parse_pq_output(v) for v in raw_tx.get("pqvout") or [])
 
         # ZCash: joinsplit shielded I/O
         # vpub_old = value from transparent → shielded (consumed) = OUTPUT
@@ -1011,8 +1095,10 @@ class BtcBlockExporter:
                     continue
                 raw_tx = r["result"]
                 by_index = {}
-                for vout in raw_tx.get("vout", []):
-                    parsed = _parse_output(vout, self.network)
+                parsed_outputs = [
+                    _parse_output(vout, self.network) for vout in raw_tx.get("vout", [])
+                ] + [_parse_pq_output(vout) for vout in raw_tx.get("pqvout") or []]
+                for parsed in parsed_outputs:
                     by_index[parsed["index"]] = _make_cache_entry(
                         parsed["value"],
                         parsed["addresses"],

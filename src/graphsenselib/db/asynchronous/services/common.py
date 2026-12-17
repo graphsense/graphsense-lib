@@ -893,6 +893,7 @@ _ADDRESS_TYPE_NAMES = {
     11: "P2TR",
     12: "SHIELDED",
     13: "ANCHOR",
+    14: "PQ_P2SH",  # ZEC NU8 post-quantum transparent output
 }
 
 
