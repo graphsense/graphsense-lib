@@ -19,6 +19,12 @@ Use one changelog file, but separate entries by track in each release window.
   parallel (one line per network as it finishes, with the time waited) and
   shows their status once. Before, pausing six networks took twelve CLI
   starts of a few seconds each.
+- `sync status` and `sync pause --wait` no longer take minutes when the sync
+  shares a large Redis: listing the daemon heartbeats scanned every key with
+  SCAN's default COUNT of 10 (~900k round trips at ~9M keys, ~4 min per
+  call; `pause --wait` and the status each did it once per network). It now
+  scans with COUNT 10000 and reads the heartbeats with one MGET, and
+  `pause --wait` lists the daemons once per poll for all networks.
 
 ## [2.26.1] - 2026-12-17
 

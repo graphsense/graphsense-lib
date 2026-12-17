@@ -299,10 +299,11 @@ def _wal_state(env: str, network: str, ks) -> str:
     )
 
 
-def _running_somewhere(store, network: str) -> bool:
-    """A daemon is in the middle of a cycle of this network. Heartbeats expire
-    after DAEMON_TTL_SECONDS, so a dead daemon does not count for long."""
-    return any(network in info.get("running", []) for _, info in store.list_daemons())
+def _running_now(store) -> set:
+    """Networks/tasks some daemon is in the middle of a cycle of. Heartbeats
+    expire after DAEMON_TTL_SECONDS, so a dead daemon does not count for long.
+    One list_daemons() per call: it scans Redis."""
+    return {r for _, info in store.list_daemons() for r in info.get("running", [])}
 
 
 def _pause_targets(
@@ -376,7 +377,8 @@ def pause(
     if not wait:
         return
     run = "job" if task is not None else "cycle"
-    busy = {key: what for key, what in targets if _running_somewhere(store, key)}
+    running = _running_now(store)
+    busy = {key: what for key, what in targets if key in running}
     for key, what in targets:
         if key not in busy:
             console.print(f"No {what} job running.")
@@ -388,12 +390,13 @@ def pause(
     started = time.monotonic()
     while busy:
         time.sleep(_WAIT_POLL_SECONDS)
+        running = _running_now(store)
         for key, what in list(busy.items()):
             if store.get_pause(key) is None:
                 # expired (--for) or resumed meanwhile: jobs start again
                 console.print(f"{env}/{what} is no longer paused, stopped waiting.")
                 return
-            if not _running_somewhere(store, key):
+            if key not in running:
                 del busy[key]
                 waited = _fmt_seconds(time.monotonic() - started)
                 console.print(f"No {what} job running (waited {waited}).")

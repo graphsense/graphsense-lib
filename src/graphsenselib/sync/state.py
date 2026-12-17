@@ -26,6 +26,7 @@ from filelock import FileLock
 # moved to another channel (or orphaned by a dead daemon) is picked up quickly.
 CLAIM_TTL_SECONDS = 120
 DAEMON_TTL_SECONDS = 60
+_SCAN_COUNT = 10_000
 
 
 def new_daemon_id(channel: str) -> str:
@@ -329,10 +330,16 @@ class RedisStateStore(StateStore):
         self._r.delete(self._k("daemon", daemon_id))
 
     def list_daemons(self):
+        # The sync shares its Redis with the ingest locks and other data
+        # (~9M keys in prod): SCAN's default COUNT of 10 made this ~900k round
+        # trips, ~4 min per call. A large COUNT keeps it at a few hundred.
         prefix = self._k("daemon", "")
+        keys = list(self._r.scan_iter(match=prefix + "*", count=_SCAN_COUNT))
+        if not keys:
+            return []
         out = []
-        for key in self._r.scan_iter(match=prefix + "*"):
-            info = _loads(self._r.get(key))
+        for key, value in zip(keys, self._r.mget(keys)):
+            info = _loads(value)
             if info is not None:
                 out.append((key[len(prefix) :], info))
         return out
