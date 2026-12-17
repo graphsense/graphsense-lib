@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import sys
 from contextlib import contextmanager
 from typing import Dict, List, Optional
@@ -17,6 +18,33 @@ logger = logging.getLogger(__name__)
 # blocks forever; on the async error path (500 handler, report_tag) that would
 # freeze the event loop when the webhook host is unreachable.
 _SLACK_TIMEOUT = (3.05, 10)
+
+# The secret of a webhook is its URL path (/services/T.../B.../<token>), and
+# requests/urllib3 put it into the text of their connection errors.
+_WEBHOOK_PATH = re.compile(r"/services/[A-Za-z0-9_/-]+")
+
+
+class SlackWebhookError(Exception):
+    """A webhook post failed; the message carries no part of the URL."""
+
+
+def redact_webhooks(text: str) -> str:
+    """Replace Slack webhook paths in ``text`` with a placeholder."""
+    return _WEBHOOK_PATH.sub("/services/<redacted>", text)
+
+
+def post_to_webhook(url: str, timeout=_SLACK_TIMEOUT, **kwargs) -> requests.Response:
+    """requests.post to a webhook; a network error is raised without the URL.
+
+    ``from None`` drops the original exception from the chain, so neither its
+    message nor a logged traceback shows the webhook path.
+    """
+    try:
+        return requests.post(url, timeout=timeout, **kwargs)
+    except requests.RequestException as e:
+        raise SlackWebhookError(
+            f"{type(e).__name__}: {redact_webhooks(str(e))}"
+        ) from None
 
 
 class SlackLogHandler(logging.Handler):
@@ -35,9 +63,7 @@ class SlackLogHandler(logging.Handler):
         payload = {
             "text": f"{prefix}{log_entry}",
         }
-        requests.post(
-            self.webhook_url, data=json.dumps(payload), timeout=_SLACK_TIMEOUT
-        )
+        post_to_webhook(self.webhook_url, data=json.dumps(payload))
 
 
 class ClickSlackErrorNotificationContext:
@@ -126,6 +152,4 @@ def send_payload_to_slack(payload: Dict, webhook: str):
         HTTP response code, i.e. <Response [503]>
     """
     headers = {"Content-type": "application/json"}
-    return requests.post(
-        webhook, json.dumps(payload), headers=headers, timeout=_SLACK_TIMEOUT
-    )
+    return post_to_webhook(webhook, data=json.dumps(payload), headers=headers)

@@ -37,7 +37,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, Optional, Tuple
 
-import requests
+
+from .slack import post_to_webhook
 
 logger = logging.getLogger(__name__)
 
@@ -362,7 +363,7 @@ class SlackBurstHandler(logging.Handler):
 
     def _post(self, text: str) -> None:
         for attempt in (1, 2):
-            r = requests.post(
+            r = post_to_webhook(
                 self.webhook_url, json={"text": text}, timeout=_POST_TIMEOUT
             )
             if r.status_code == 429 and attempt == 1:
