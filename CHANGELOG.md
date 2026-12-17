@@ -12,6 +12,16 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+## [2.26.1] - 2026-12-17
+
+ZEC ingest reads the post-quantum transparent inputs and outputs of NU8, and a failed Slack notification no longer writes the webhook URL into the logs. The API version stays 2.23.0 (no OpenAPI change, no new Python client).
+
+### Library
+
+#### Fixed
+- **ZEC ingest reads NU8 post-quantum transparent inputs and outputs (`pqvin`, `pqvout`, ZIP 273).** A PQ output has no script, only a lock (format, scheme, commitment); it is stored under the lock's canonical lookup string, the ZIP 316 Revision 2 `tu1…` address that Zebra's address RPCs use, with the new address type `pq_p2sh` (14, shown as `PQ_P2SH`). Its index follows the legacy outputs, and a PQ input spends it like any other output, with value and address from its `prevout` or, without one, from the spent transaction. The ZEC address validator accepts `tu1…`. Before, the first transaction with PQ I/O stopped the ingest.
+- **A failed Slack webhook post no longer writes the webhook URL into the logs.** All webhook posts go through `utils.slack.post_to_webhook`, which raises `SlackWebhookError` with the URL path redacted and without the original exception in its chain.
+
 ## [2.26.0] - 2026-12-15
 
 Swap detection on eth and trx finds most swaps by what each address paid and got, and ZEC ingest reads the NU8 V7 transactions of Zebra 8.0.0. The API version stays 2.23.0 (no OpenAPI change, no new Python client).

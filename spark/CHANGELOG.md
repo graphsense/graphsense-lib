@@ -3,6 +3,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [Unreleased]
+### Fixed
+- **`AddressDecoder` decodes ZEC `tu1…` addresses** (lookup strings of NU8
+  post-quantum transparent outputs, bech32 alphabet), the counterpart of the
+  library's address codec since 2.26.1.
+
 ## [v26.12.0] 2026-12-14
 Image-only release: the jars are built from the same code as v26.09.1.
 ### Fixed
