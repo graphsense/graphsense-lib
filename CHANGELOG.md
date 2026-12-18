@@ -14,8 +14,15 @@ Use one changelog file, but separate entries by track in each release window.
 
 ### Library
 
+#### Added
+- **Tagpacks can go into their own access group, visible only to the callers granted it.** The sync config takes `group:<name>` next to `public` and `private`, `tagpack insert` takes `--acl-group <name>`. The REST API adds a group to a caller's groups with the new setting `tagstore_group_access` (`{<group>: {on_header: {<header>: <regex>}}}`); without an entry nobody sees the tags.
+
 #### Changed
+- **`tagpack-tool sync` refuses an unknown access field in the repo list**, before importing anything, and the groups every caller sees (`group:public`, `group:develop`). Before, any value but `public` (a typo included) imported the repo as private.
 - **The cluster mapping of the tagstore sync logs its progress once a minute** ("N batches finished after Ns") instead of one "Disconnected from [...]" line per batch, which is now a debug message.
+
+#### Fixed
+- **Removing duplicate tags keeps one copy per access group.** The newest of identical tags was kept whatever its group, so a private copy could delete the public one, and callers without private access lost the tag.
 
 ## [2.27.0] - 2026-12-17
 

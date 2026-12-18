@@ -75,6 +75,7 @@ class InsertTagpackWorker:
         no_git: bool = False,
         use_pyyaml: bool = False,
         actor_resolve_mapping=None,
+        acl_group: Optional[str] = None,
     ):
         self.url = url
         self.db_schema = db_schema
@@ -89,6 +90,7 @@ class InsertTagpackWorker:
         self.no_git = no_git
         self.use_pyyaml = use_pyyaml
         self.actor_resolve_mapping = actor_resolve_mapping
+        self.acl_group = acl_group
 
     def __call__(self, data):
         i, tp = data
@@ -129,6 +131,7 @@ class InsertTagpackWorker:
                 default_prefix,
                 relpath,
                 actor_resolve_mapping=self.actor_resolve_mapping,
+                acl_group=self.acl_group,
             )
             logger.info(f"{i} {tagpack_file}: PROCESSED {len(tagpack.tags)} Tags")
             return 1, len(tagpack.tags)
@@ -239,7 +242,12 @@ class TagStore(object):
         rel_path,
         batch=1000,
         actor_resolve_mapping=None,
+        acl_group: Optional[str] = None,
     ):
+        """Insert a tagpack into access group `acl_group`, by default "public" or
+        "private" depending on `is_public`."""
+        if acl_group is None:
+            acl_group = "public" if is_public else "private"
         tagpack_id = self.create_id(prefix, rel_path)
         h = _get_header(tagpack, tagpack_id)
 
@@ -258,7 +266,7 @@ class TagStore(object):
                 h.get("description"),
                 h.get("creator"),
                 tagpack.uri,
-                "public" if is_public else "private",
+                acl_group,
             )
         else:
             q = "INSERT INTO tagpack \
@@ -270,7 +278,7 @@ class TagStore(object):
                 h.get("description"),
                 h.get("creator"),
                 tagpack.uri,
-                "public" if is_public else "private",
+                acl_group,
                 lastmod,
             )
         self.cursor.execute(q, v)
@@ -699,6 +707,8 @@ class TagStore(object):
         return {(row[0], row[1]): row[2] for row in self.cursor.fetchall()}
 
     def remove_duplicates(self):
+        """Keep the newest of identical tags, per access group: a copy in another
+        group stays, or callers without access to that group would lose the tag."""
         self.cursor.execute(
             """
             DELETE
@@ -727,7 +737,8 @@ class TagStore(object):
                                 t.network,
                                 t.confidence,
                                 COALESCE(LOWER(TRIM(t.context)), ''),
-                                tp.creator ORDER BY t.id DESC)
+                                tp.creator,
+                                tp.acl_group ORDER BY t.id DESC)
                                     AS duplicate_count
                         FROM
                             tag t,

@@ -1,3 +1,4 @@
+import re
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from graphsenselib.config.cassandra_async_config import CassandraConfig
@@ -346,6 +347,35 @@ class GSRestConfig(BaseSettings):
     show_private_tags: Optional[Dict[str, Any]] = Field(
         default=None, description="Show private tags configuration"
     )
+    tagstore_group_access: Dict[str, Dict[str, Any]] = Field(
+        default_factory=dict,
+        description=(
+            "Additional tagstore access groups and who sees their tags: "
+            "{<group>: {on_header: {<header>: <regex>}}}, every header must be "
+            "present and match (from its start, like show_private_tags). "
+            "Callers without a match do not see these tags at all."
+        ),
+    )
+
+    @field_validator("tagstore_group_access")
+    @classmethod
+    def _group_access_names_a_header(
+        cls, v: Dict[str, Dict[str, Any]]
+    ) -> Dict[str, Dict[str, Any]]:
+        # An entry without headers would match every caller.
+        for group, access in v.items():
+            on_header = access.get("on_header")
+            if not isinstance(on_header, dict) or not on_header:
+                raise ValueError(f"tagstore_group_access.{group} needs on_header")
+            for regex in on_header.values():
+                try:
+                    re.compile(regex)
+                except (re.error, TypeError) as e:
+                    raise ValueError(
+                        f"tagstore_group_access.{group}: invalid regex {regex!r}"
+                    ) from e
+        return v
+
     tag_list_max_items: Optional[int] = Field(
         default=None,
         ge=1,

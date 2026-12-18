@@ -139,6 +139,9 @@ def get_tagstore_access_groups(
     if show_private:
         groups.append("private")
     groups.append(config.user_tag_reporting_acl_group)
+    for group, access in getattr(config, "tagstore_group_access", {}).items():
+        if group not in groups and _headers_match(request, access):
+            groups.append(group)
     return groups
 
 

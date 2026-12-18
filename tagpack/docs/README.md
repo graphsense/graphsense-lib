@@ -29,6 +29,16 @@ Create a file containing the repositories you want to manage, one repository per
 
 To import a certain branch, add the branch name separated by a space as shown above. To make the repository's tags visible to everybody, add the keyword `public` after the branch. Without a branch the default branch is used; without `public` the tags are private.
 
+The access field after the branch is one of:
+
+- `public`: everybody sees the tags.
+- `private` (default): callers with access to private tags see them.
+- `group:<name>`: only callers with access to this group see them. The REST API grants it with `tagstore_group_access`; without an entry there nobody does. `group:public` and `group:develop` are refused, because every caller sees these groups (`develop` holds user-reported tags by default; if `user_tag_reporting_acl_group` names another group, don't use that one either).
+
+Anything else stops the sync before it imports anything. A fourth field sets the default tag type (`actor` if missing). Actorpacks have no access group: actors from any repository are visible to everybody.
+
+The access group is stored at import, and unchanged files are not imported again. After changing the group of a repository, re-import it with `--force`.
+
 Then run
 
     graphsense-cli tagpack-tool sync -r ./tagpack-repos.config
@@ -377,6 +387,8 @@ By default, TagPacks are declared as non-public in the database.
 For public TagPacks, add the `--public` flag to your arguments:
 
     graphsense-cli tagpack-tool tagpack insert --public tests/testfiles/
+
+For any other access group use `--acl-group <name>`.
 
 If you try to insert tagpacks that already exist in the database, the ingestion process will be stopped.
 

@@ -579,6 +579,65 @@ tags:
     assert any("failed" in msg.lower() for _, msg in notified)
 
 
+def test_remove_duplicates_keeps_one_tag_per_access_group(db_setup):
+    """Identical tags in different groups all stay: dropping the older one would
+    hide the tag from callers who can't see the newer one's group."""
+    ts = TagStore(db_setup["db_connection_string"], "public")
+    address = "1accessgroupduplicate"
+    tag = SimpleNamespace(
+        all_fields={
+            "label": "grouptag",
+            "source": "http://example.com/group_duplicates",
+            "address": address,
+            "currency": "BTC",
+            "network": "BTC",
+            "is_cluster_definer": True,
+            "confidence": "web_crawl",
+            "tag_type": "actor",
+            "concepts": ["exchange"],
+        }
+    )
+    tagpack = SimpleNamespace(
+        contents={
+            "title": "Group Duplicate Test",
+            "creator": "GraphSense Team",
+            "description": "Regression fixture",
+        },
+        uri="http://example.com/group_dup_pack",
+        get_unique_tags=lambda: [tag],
+    )
+    packs = [(True, None), (False, None), (False, "partner"), (False, "partner")]
+    for i, (is_public, acl_group) in enumerate(packs):
+        ts.insert_tagpack(
+            tagpack=tagpack,
+            is_public=is_public,
+            tag_type_default="actor",
+            force_insert=True,
+            lastmod=None,
+            prefix="",
+            rel_path=f"tests/group-duplicate-{i}",
+            acl_group=acl_group,
+        )
+
+    ts.remove_duplicates()
+
+    ts.cursor.execute(
+        "SELECT tp.id, tp.acl_group FROM tag t JOIN tagpack tp ON t.tagpack = tp.id "
+        "WHERE t.identifier = %s ORDER BY tp.id",
+        (address,),
+    )
+    rows = ts.cursor.fetchall()
+    ts.cursor.execute("DELETE FROM tagpack WHERE id LIKE 'tests/group-duplicate-%'")
+    ts.conn.commit()
+    ts.conn.close()
+
+    assert rows == [
+        ("tests/group-duplicate-0", "public"),
+        ("tests/group-duplicate-1", "private"),
+        ("tests/group-duplicate-3", "partner"),
+    ]
+
+
 def test_remove_duplicates_keeps_tags_with_different_context(db_setup):
     ts = TagStore(db_setup["db_connection_string"], "public")
     tagpack_id_a = "tests/context/duplicate-with-context-a"

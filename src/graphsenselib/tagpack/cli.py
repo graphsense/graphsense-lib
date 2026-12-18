@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -50,10 +51,72 @@ from graphsenselib.utils.locking import create_lock, LockAcquisitionError
 from graphsenselib.utils.rest_utils import is_eth_like
 import logging
 from contextlib import contextmanager
-from typing import Tuple
+from typing import NamedTuple, Optional, Tuple
 from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
+
+
+ACL_GROUP_PREFIX = "group:"
+# Groups every REST caller sees: "public" and, by default, the group of
+# user-reported tags (`user_tag_reporting_acl_group` of the REST config).
+_GROUPS_OPEN_TO_ALL = ("public", "develop")
+_ACL_GROUP_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
+
+
+def _check_acl_group(name: str) -> str:
+    if not _ACL_GROUP_NAME.fullmatch(name):
+        raise ValueError(
+            f"invalid access group '{name}' (letters, digits, '-' and '_' only)"
+        )
+    return name
+
+
+class RepoToSync(NamedTuple):
+    url: str
+    branch: Optional[str]
+    acl_group: str
+    tag_type_default: Optional[str]
+
+
+def _parse_repo_line(line: str) -> RepoToSync:
+    """`<url> [<branch> [public|private|group:<name> [<tag type default>]]]`
+
+    An unknown access keyword is an error: importing the repo as private
+    instead would show its tags to every caller with private access."""
+    url, *rest = line.split()
+    if len(rest) > 3:
+        raise ValueError("too many fields")
+    branch, access, tag_type_default = rest + [None] * (3 - len(rest))
+    if access is None:
+        acl_group = "private"
+    elif access in ("public", "private"):
+        acl_group = access
+    elif access.startswith(ACL_GROUP_PREFIX):
+        acl_group = _check_acl_group(access.removeprefix(ACL_GROUP_PREFIX))
+        if acl_group in _GROUPS_OPEN_TO_ALL:
+            raise ValueError(f"every caller sees group '{acl_group}', use another name")
+    else:
+        raise ValueError(
+            f"unknown access '{access}', use public, private or group:<name>"
+        )
+    return RepoToSync(url, branch, acl_group, tag_type_default)
+
+
+def _read_repos_file(path: str) -> list[RepoToSync]:
+    """The repos of a sync config; comments and empty lines are skipped. A bad
+    line fails the whole file, before anything is imported."""
+    repos = []
+    with open(path, "r") as f:
+        for number, line in enumerate(f, start=1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                repos.append(_parse_repo_line(line))
+            except ValueError as e:
+                raise click.ClickException(f"{path}, line {number}: {e}") from e
+    return repos
 
 
 @contextmanager
@@ -582,8 +645,7 @@ def _sync_impl(
 ):
     if os.path.isfile(repos):
         sync_t0 = time.perf_counter()
-        with open(repos, "r") as f:
-            repos_list = [x.strip() for x in f.readlines() if not x.startswith("#")]
+        repos_list = _read_repos_file(repos)
 
         from graphsenselib.tagstore.cli import (
             tagstore as tagstore_tool,
@@ -613,9 +675,7 @@ def _sync_impl(
         repo_cache = _repo_cache_dir(repo_cache_dir)
         logger.info(f"Using repo cache directory: {repo_cache}")
 
-        for repo_url_line in repos_list:
-            repo_url, *branch_etc = repo_url_line.split(" ")
-            branch = branch_etc[0] if branch_etc else None
+        for repo_url, branch, acl_group, tag_type_default in repos_list:
             workdir = _repo_workdir(repo_cache, repo_url)
             path = str(workdir)
             logger.info(f"Syncing {repo_url}. Repo files in: {path}")
@@ -625,19 +685,16 @@ def _sync_impl(
                 with _timed_phase("Inserting actorpacks"):
                     click_ctx_actorpack.invoke(insert_actorpack_cli, path=path, url=url)
 
-                public = len(branch_etc) > 1 and branch_etc[1].strip() == "public"
-
-                tag_type_default = (
-                    branch_etc[2].strip() if len(branch_etc) > 2 else None
-                )
-
-                if public:
+                if acl_group == "public":
                     logger.info("Caution: This repo is imported as public.")
+                else:
+                    logger.info(f"Importing into access group '{acl_group}'.")
 
                 args = {
                     "path": path,
                     "url": url,
-                    "public": public,
+                    "public": acl_group == "public",
+                    "acl_group": acl_group,
                     "force": force,
                     "n_workers": n_workers,
                     "no_validation": no_validation,
@@ -1146,6 +1203,7 @@ def insert_tagpack(
     config,
     update_flag,
     use_pyyaml=False,
+    acl_group: Optional[str] = None,
 ) -> Tuple[int, int]:
     t0 = time.time()
     logger.info("TagPack insert starts")
@@ -1264,6 +1322,7 @@ def insert_tagpack(
         no_git=no_git,
         use_pyyaml=use_pyyaml,
         actor_resolve_mapping=actor_resolve_mapping,
+        acl_group=acl_group,
     )
 
     if n_processes != 1:
@@ -1441,6 +1500,11 @@ def list_tagpack_cli(schema, url, unique, category, network, csv):
     help="By default, tagpacks are declared private in the database. Use this switch to declare them public.",
 )
 @click.option(
+    "--acl-group",
+    default=None,
+    help="Access group of the tagpacks instead of public or private. Only callers with access to the group see the tags.",
+)
+@click.option(
     "--force",
     is_flag=True,
     help="By default, tagpack insertion stops when an already inserted tagpack exists in the database. Use this switch to force re-insertion.",
@@ -1500,8 +1564,16 @@ def insert_tagpack_cli(
     tag_type_default,
     update,
     use_pyyaml,
+    acl_group,
 ):
     """insert TagPacks"""
+    if acl_group is not None:
+        if public and acl_group != "public":
+            raise click.UsageError("Use either --public or --acl-group.")
+        try:
+            _check_acl_group(acl_group)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--acl-group") from e
     url = override_postgres_url(url)
 
     insert_tagpack(
@@ -1520,6 +1592,7 @@ def insert_tagpack_cli(
         ctx.obj.get("config"),
         update,
         use_pyyaml,
+        acl_group,
     )
 
 
