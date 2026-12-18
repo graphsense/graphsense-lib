@@ -55,3 +55,18 @@ def test_the_pool_maps_every_batch_before_it_raises_the_first_error():
         tp_cli._map_in_pool(work, ((i,) for i in range(10)), processes=2, in_flight=4)
 
     assert sorted(mapped) == [0, 1, 2, 4, 5, 6, 8, 9]
+
+
+@pytest.mark.parametrize(("interval", "lines"), [(0, 10), (3600, 0)])
+def test_the_pool_logs_its_progress_at_intervals(monkeypatch, caplog, interval, lines):
+    monkeypatch.setattr(tp_cli, "POOL_PROGRESS_INTERVAL_S", interval)
+
+    with caplog.at_level("INFO", logger=tp_cli.logger.name):
+        tp_cli._map_in_pool(
+            lambda i: i, ((i,) for i in range(10)), processes=2, in_flight=4
+        )
+
+    progress = [m for m in caplog.messages if "batches finished after" in m]
+    assert len(progress) == lines
+    if lines:
+        assert progress[-1].startswith("10 batches finished after ")

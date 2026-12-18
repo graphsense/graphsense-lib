@@ -2307,17 +2307,30 @@ def _address_batches(rows, columns, batch_size, networks):
         yield network, pd.DataFrame(pending[network], columns=columns)
 
 
+POOL_PROGRESS_INTERVAL_S = 60
+
+
 def _map_in_pool(function, workpackages, processes, in_flight):
     """``Pool.starmap`` that reads ``workpackages`` as the workers need them.
 
     At most ``in_flight`` workpackages are handed to the pool and not yet
     finished. Like ``starmap`` it waits for all of them, then returns their
-    results in order or raises the first error.
+    results in order or raises the first error. Logs the number of finished
+    workpackages at most every ``POOL_PROGRESS_INTERVAL_S`` seconds.
     """
     free = threading.BoundedSemaphore(in_flight)
+    start = last_logged = time.monotonic()
+    finished = 0
 
+    # Both callbacks run in the pool's one result thread, so no lock.
     def release(_):
+        nonlocal finished, last_logged
         free.release()
+        finished += 1
+        now = time.monotonic()
+        if now - last_logged >= POOL_PROGRESS_INTERVAL_S:
+            last_logged = now
+            logger.info(f"{finished} batches finished after {now - start:.0f}s")
 
     results = []
     with Pool(processes=processes, maxtasksperchild=1) as pool:

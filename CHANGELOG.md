@@ -12,6 +12,11 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+### Library
+
+#### Changed
+- **The cluster mapping of the tagstore sync logs its progress once a minute** ("N batches finished after Ns") instead of one "Disconnected from [...]" line per batch, which is now a debug message.
+
 ## [2.27.0] - 2026-12-17
 
 `sync pause` and `sync resume` take several networks in one call, and `sync pause --wait` and `sync status` no longer take minutes on a large Redis. The API version stays 2.23.0 (no OpenAPI change, no new Python client).

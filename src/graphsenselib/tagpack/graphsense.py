@@ -132,7 +132,7 @@ class GraphSense(object):
 
     def close(self):
         self.cluster.shutdown()
-        logger.info(f"Disconnected from {self.hosts}")
+        logger.debug(f"Disconnected from {self.hosts}")
 
     @retry(
         retry=retry_if_exception_type(QueryExecutionError),
