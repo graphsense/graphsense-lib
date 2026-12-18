@@ -1,20 +1,18 @@
-"""Tagpacks in an access group of their own: only callers granted the group
-(tagstore_group_access) see their tags, private access is not enough."""
+"""Tagpacks in an access group of their own: only callers with the group's role
+(tagstore_group_role_prefix) see their tags, private access is not enough."""
 
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
 from sqlmodel import text
 
 from graphsenselib.tagstore.db.database import get_db_engine, with_session
-from graphsenselib.web.config import GSRestConfig
 from graphsenselib.web.routes.base import get_tagstore_access_groups
 from tests.web.tagstore.insert import exec_cli_command
 
 ROLES = "X-Consumer-Groups"
 GROUP = "partner"
-ACCESS = {GROUP: {"on_header": {ROLES: r"(.*,)?tags-partner(,.*)?\Z"}}}
+PREFIX = "tags-group-"
 LABEL = "partneronlylabel"
 PACK = f"""
 title: Partner pack
@@ -31,47 +29,59 @@ tags:
 """
 
 PRIVATE = {"Authorization": "x"}
-GRANTED = {**PRIVATE, ROLES: "tags-private,tags-partner"}
+GRANTED = {**PRIVATE, ROLES: "tags-private,tags-group-partner"}
 OTHERS = [
     {},
     PRIVATE,
     {**PRIVATE, ROLES: "tags-private"},
-    {**PRIVATE, ROLES: "tags-private,tags-partners"},
-    {**PRIVATE, ROLES: "tags-private,my-tags-partner"},
+    {**PRIVATE, ROLES: "tags-private,tags-group-partners"},
+    {**PRIVATE, ROLES: "tags-private,my-tags-group-partner"},
 ]
 
 
-def _groups(headers, access=ACCESS, plugin_state=None):
+def _groups(roles, prefix=PREFIX, plugin_state=None):
     config = SimpleNamespace(
-        user_tag_reporting_acl_group="develop", tagstore_group_access=access
+        user_tag_reporting_acl_group="develop", tagstore_group_role_prefix=prefix
     )
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(config=config)),
         state=SimpleNamespace(plugin_state=plugin_state or {}),
-        headers=headers,
+        headers={ROLES: roles} if roles is not None else {},
     )
-    return get_tagstore_access_groups(request, show_private=True)
+    return get_tagstore_access_groups(request, show_private=False)
 
 
-def test_groups_per_caller():
-    base = ["public", "private", "develop"]
-    assert _groups(GRANTED) == base + [GROUP]
-    assert _groups(GRANTED, access={}) == base
-    for headers in OTHERS:
-        assert _groups(headers) == base
+@pytest.mark.parametrize(
+    "roles, extra",
+    [
+        (None, []),
+        ("", []),
+        ("tags-private", []),
+        ("tags-group-partner", ["partner"]),
+        ("tags-private, tags-group-b,tags-group-a", ["a", "b"]),
+        # only whole roles with the prefix count
+        ("my-tags-group-partner", []),
+        ("tags-groups", []),
+        ("tags-group-", []),
+        # private tags need their own role, the other two every caller has
+        ("tags-group-private", []),
+        ("tags-group-public,tags-group-develop", []),
+    ],
+)
+def test_groups_from_roles(roles, extra):
+    assert _groups(roles) == ["public", "develop"] + extra
+
+
+@pytest.mark.parametrize("prefix", [None, ""])
+def test_no_prefix_opens_nothing(prefix):
+    roles = "partner,private,tags-group-partner"
+    assert _groups(roles, prefix=prefix) == ["public", "develop"]
 
 
 def test_obfuscated_caller_gets_no_group():
     """The obfuscation plugin replaces the roles, like for private tags."""
-    assert GROUP not in _groups(GRANTED, plugin_state={ROLES: "obfuscate"})
-
-
-@pytest.mark.parametrize(
-    "access", [{}, {"on_header": {}}, {"on_header": None}, {"on_header": {"X": "("}}]
-)
-def test_config_rejects_an_entry_that_would_match_everybody(access):
-    with pytest.raises(ValidationError):
-        GSRestConfig(tagstore_group_access={GROUP: access})
+    state = {ROLES: "obfuscate"}
+    assert _groups("tags-group-partner", plugin_state=state) == ["public", "develop"]
 
 
 @pytest.fixture(scope="module")
@@ -89,11 +99,11 @@ def group_client(client, gs_rest_db_setup, tmp_path_factory):
     exec_cli_command(["tagstore", "refresh-views", "-u", url])
     # The session's app: a second one would run its shared caches in another loop.
     config = client.app_state.config
-    config.tagstore_group_access = ACCESS
+    config.tagstore_group_role_prefix = PREFIX
     try:
         yield client
     finally:
-        config.tagstore_group_access = {}
+        config.tagstore_group_role_prefix = None
         with with_session(get_db_engine(url)) as session:
             session.exec(text(f"DELETE FROM tagpack WHERE acl_group = '{GROUP}'"))
             session.commit()

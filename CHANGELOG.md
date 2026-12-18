@@ -15,7 +15,7 @@ Use one changelog file, but separate entries by track in each release window.
 ### Library
 
 #### Added
-- **Tagpacks can go into their own access group, visible only to the callers granted it.** The sync config takes `group:<name>` next to `public` and `private`, `tagpack insert` takes `--acl-group <name>`. The REST API adds a group to a caller's groups with the new setting `tagstore_group_access` (`{<group>: {on_header: {<header>: <regex>}}}`); without an entry nobody sees the tags.
+- **Tagpacks can go into their own access group, visible only to the callers granted it.** The sync config takes `group:<name>` next to `public` and `private`, `tagpack insert` takes `--acl-group <name>`. In the REST API the caller's roles open a group: with the new setting `tagstore_group_role_prefix: tags-group-`, the role `tags-group-x` in `X-Consumer-Groups` opens group `x`, so a new group needs no REST config. Without the setting nobody sees the tags.
 
 #### Changed
 - **`tagpack-tool sync` refuses an unknown access field in the repo list**, before importing anything, and the groups every caller sees (`group:public`, `group:develop`). Before, any value but `public` (a typo included) imported the repo as private.

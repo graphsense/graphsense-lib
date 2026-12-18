@@ -33,7 +33,7 @@ The access field after the branch is one of:
 
 - `public`: everybody sees the tags.
 - `private` (default): callers with access to private tags see them.
-- `group:<name>`: only callers with access to this group see them. The REST API grants it with `tagstore_group_access`; without an entry there nobody does. `group:public` and `group:develop` are refused, because every caller sees these groups (`develop` holds user-reported tags by default; if `user_tag_reporting_acl_group` names another group, don't use that one either).
+- `group:<name>`: only callers with access to this group see them. The REST API opens it to callers with the role `<prefix><name>`, where `tagstore_group_role_prefix` is the prefix (`tags-group-` -> role `tags-group-<name>`); without that setting nobody sees them. `group:public` and `group:develop` are refused, because every caller sees these groups (`develop` holds user-reported tags by default; if `user_tag_reporting_acl_group` names another group, don't use that one either).
 
 Anything else stops the sync before it imports anything. A fourth field sets the default tag type (`actor` if missing). Actorpacks have no access group: actors from any repository are visible to everybody.
 

@@ -13,9 +13,12 @@ from starlette.responses import Response
 from graphsenselib.errors import BadUserInputException
 from graphsenselib.web.config import GSRestConfig
 from graphsenselib.web.dependencies import ServiceContainer
+from graphsenselib.web.middleware.currency_roles import parse_roles
 from graphsenselib.web.service import ServiceContext
 
 logger = logging.getLogger(__name__)
+
+ROLES_HEADER = "X-Consumer-Groups"
 
 
 class PluginRoute(APIRoute):
@@ -129,6 +132,19 @@ def get_tag_list_max_items(request: Request) -> Optional[int]:
     return limit
 
 
+def _groups_from_roles(request: Request) -> list[str]:
+    """Access groups named by the caller's roles (tagstore_group_role_prefix).
+    "private" is left out: only show_private_tags opens it."""
+    prefix = getattr(request.app.state.config, "tagstore_group_role_prefix", None)
+    if not prefix:
+        return []
+    # The obfuscation plugin replaces the header: such a caller has no roles.
+    header_mods = getattr(request.state, "plugin_state", {})
+    header = header_mods.get(ROLES_HEADER) or request.headers.get(ROLES_HEADER)
+    groups = {r[len(prefix) :] for r in parse_roles(header) if r.startswith(prefix)}
+    return sorted(groups - {"", "private"})
+
+
 def get_tagstore_access_groups(
     request: Request,
     show_private: bool = Depends(get_show_private_tags),
@@ -139,9 +155,7 @@ def get_tagstore_access_groups(
     if show_private:
         groups.append("private")
     groups.append(config.user_tag_reporting_acl_group)
-    for group, access in getattr(config, "tagstore_group_access", {}).items():
-        if group not in groups and _headers_match(request, access):
-            groups.append(group)
+    groups.extend(g for g in _groups_from_roles(request) if g not in groups)
     return groups
 
 
