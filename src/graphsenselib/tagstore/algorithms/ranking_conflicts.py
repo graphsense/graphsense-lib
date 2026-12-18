@@ -138,11 +138,16 @@ def address_summary(
     direct_tags: Sequence[TagPublic],
     selected: Optional[TagPublic],
     config: Optional[TagDigestComputationConfig] = None,
+    relations: Optional["ActorRelations"] = None,
 ):
     """The tag digest REST serves for an address whose cluster's best tag is
     ``selected``."""
     tags = order_like_rest(direct_tags, inherited_tag(address, selected))
-    return compute_tag_digest(tags, config=config or rest_digest_config())
+    return compute_tag_digest(
+        tags,
+        config=config or rest_digest_config(),
+        nested_in=relations.nested_in if relations is not None else None,
+    )
 
 
 # ---------------------------------------------------------------- clusters
@@ -392,7 +397,7 @@ def evaluate_address(
     """B1 for one address: does the tag summary hide its exchange attribution?
 
     Flags when ``best_actor`` is none of the address's exchange actors (nor
-    the same organisation as one or nested in one, see
+    the same organisation as one or a host one is nested in, see
     ActorRelations.shows_attributed) and
     ``best_label`` is not the label of one of its exchange tags.
     """
@@ -404,7 +409,11 @@ def evaluate_address(
 
     inherited = inherited_tag(address, cluster.selected if cluster else None)
     tags = order_like_rest(direct_tags, inherited)
-    digest = compute_tag_digest(tags, config=config)
+    digest = compute_tag_digest(
+        tags,
+        config=config,
+        nested_in=relations.nested_in if relations is not None else None,
+    )
 
     ex_actors = {a for a in (tag_actor(t) for t in exchange_tags) if a is not None}
     ex_labels = {_normalizeWord(t.label) for t in exchange_tags}
@@ -552,6 +561,10 @@ class ActorRelations:
     ):
         self.same_org: Set[FrozenSet[str]] = {frozenset(p) for p in same_org}
         self.nested: Set[Tuple[str, str]] = set(nested)
+        # service -> its hosts, as compute_tag_digest takes them
+        self.nested_in: Dict[str, Set[str]] = defaultdict(set)
+        for service, host in self.nested:
+            self.nested_in[service].add(host)
         self.pairs: Set[FrozenSet[str]] = (
             {frozenset(p) for p in pairs}
             | self.same_org
@@ -563,11 +576,12 @@ class ActorRelations:
 
     def shows_attributed(self, shown: str, attributed: str) -> bool:
         """Showing actor ``shown`` hides nothing about ``attributed``: the same
-        organisation, or a service nested in it (the more specific operator).
-        Showing the host of a nested service does hide it."""
+        organisation, or the host it is nested in, which the tag summary shows
+        on purpose (see compute_tag_digest). Showing a nested service does hide
+        its host."""
         return (
             self.same_organisation(shown, attributed)
-            or (shown, attributed) in self.nested
+            or (attributed, shown) in self.nested
         )
 
     def covers(self, actors: Iterable[str]) -> bool:

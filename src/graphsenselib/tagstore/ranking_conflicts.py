@@ -587,7 +587,7 @@ async def detect(
     actorpacks' ``same_as`` / ``sub_service_of`` / ``nested_in`` /
     ``related_actors``; the ranking check also accepts a summary showing the
     same organisation (``same_as``, ``sub_service_of``) as an exchange tag, or
-    a service ``nested_in`` it. ``limit`` caps the
+    a host its actor is ``nested_in``. ``limit`` caps the
     candidate addresses per check and restricts the
     cluster-level checks to those addresses' clusters; without it every
     multi-address cluster is checked. ``addresses`` replaces the candidate

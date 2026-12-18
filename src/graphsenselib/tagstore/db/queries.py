@@ -767,6 +767,10 @@ def _get_actor_by_id_stmt(actor: str):
     return select(Actor).where(Actor.id == actor)
 
 
+def _get_nested_actors_stmt():
+    return select(Actor.id, Actor.context).where(Actor.context.contains('"nested_in"'))
+
+
 def _get_actor_tag_count_stmt(actor: str):
     return select(func.count()).select_from(Tag).where(Tag.actor_id == actor)
 
@@ -1105,6 +1109,9 @@ def _get_labels_by_clusterids_batch_stmt(
 # How long a missing best_cluster_tag_winner view is trusted to stay missing.
 WINNER_VIEW_RECHECK_S = 300
 
+# How long the actors' nested_in relations are kept before they are read again.
+NESTED_IN_TTL_S = 300
+
 
 def _inject_session(f):
     @wraps(f)
@@ -1132,6 +1139,8 @@ class TagstoreDbAsync:
         self.only_actor_tags_in_actor_lists = only_actor_tags_in_actor_lists
         # fresh -> (winner view exists, monotonic time of the check)
         self._winner_view_state: Dict[bool, tuple] = {}
+        # (relations, monotonic time they were read), see get_nested_in
+        self._nested_in: Optional[Tuple[Dict[str, List[str]], float]] = None
 
     async def _use_winner_view(self, session, fresh: bool) -> bool:
         """Whether the best_cluster_tag_winner view of the regime exists and
@@ -1615,6 +1624,18 @@ class TagstoreDbAsync:
             return ActorPublic.fromDB(actor, tag_count=tag_count)
 
         return None
+
+    @_inject_session
+    async def get_nested_in(self, session=None) -> Dict[str, List[str]]:
+        """Actor id -> ids of the actors it is nested in (``nested_in`` in the
+        actor's context). Every tag summary needs them and they change only
+        with an actorpack insert, so they are kept for NESTED_IN_TTL_S."""
+        now = time.monotonic()
+        if self._nested_in is None or now - self._nested_in[1] >= NESTED_IN_TTL_S:
+            rows = await session.exec(_get_nested_actors_stmt())
+            relations = {a: json.loads(ctx).get("nested_in") or [] for a, ctx in rows}
+            self._nested_in = (relations, now)
+        return self._nested_in[0]
 
     @_inject_session
     async def _get_tags_by_actorid(

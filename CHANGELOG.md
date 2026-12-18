@@ -12,6 +12,17 @@ Use one changelog file, but separate entries by track in each release window.
 
 ## [Unreleased]
 
+### Web API + Python client
+
+#### Changed
+- **The tag summary shows the host of a nested service.** If an address has actor tags of an actor and of one it is `nested_in` (actorpack), `best_actor` and `best_label` name the host (e.g. the custodian or the exchange whose wallet it is), whatever the confidence of its tags: the nested actor's tags vote for the host. Before, the more confident tag won, so a hot wallet shared by several services was shown as one of them. Only tags on the address itself count, not mentions and not the tag inherited from the cluster. `label_summary` still lists both. No OpenAPI change.
+
+### Library
+
+#### Changed
+- **`quality ranking-conflicts` follows the host-first tag summary:** a summary that shows the host an exchange is `nested_in` is no longer reported; one that shows the nested service and hides the host is.
+- `compute_tag_digest` takes the relations as `nested_in`; `TagstoreDbAsync.get_nested_in` reads them from the actors' context and keeps them for 5 minutes.
+
 ### Library
 
 #### Added

@@ -93,7 +93,8 @@ context:
     type: text
     mandatory: false
   # Actors whose addresses or accounts this one runs on, as a separate
-  # organisation (e.g. an exchange using a custodian).
+  # organisation (e.g. an exchange using a custodian). The tag summary of an
+  # address tagged with both shows the listed actor, not this one.
   nested_in:
     type: list
     item_type: text

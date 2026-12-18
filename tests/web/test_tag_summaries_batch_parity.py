@@ -64,6 +64,9 @@ class FakeTagstore:
         self.tags_by_subject = tags_by_subject
         self.best_cluster_tag_by_cluster = best_cluster_tag_by_cluster
 
+    async def get_nested_in(self) -> Dict[str, List[str]]:
+        return {"nested_x": ["host_h"]}
+
     async def get_tags_by_subjectid(
         self,
         subject_id: str,
@@ -390,3 +393,31 @@ async def test_parity_duplicate_subject_ids_dedupe():
 
     assert actual["addr1"] == expected_unique["addr1"]
     assert actual["addr2"] == expected_unique["addr2"]
+
+
+@pytest.mark.asyncio
+async def test_parity_nested_actor_shows_its_host():
+    tags = {
+        "addr1": [
+            _make_tag("addr1", "Nested X", confidence_level=90, actor="nested_x"),
+            _make_tag("addr1", "Host H", confidence_level=20, actor="host_h"),
+        ],
+        "addr2": [
+            _make_tag("addr2", "Nested X", confidence_level=90, actor="nested_x"),
+        ],
+    }
+    svc = _build_service(tags)
+
+    expected = await _per_address_baseline(
+        svc, "btc", list(tags), ["public"], include_best_cluster_tag=False
+    )
+    actual = await svc.get_tag_summaries_by_subject_ids(
+        network="btc", subject_ids=list(tags), tagstore_groups=["public"]
+    )
+
+    assert actual == expected
+    assert (actual["addr1"].best_actor, actual["addr1"].best_label) == (
+        "host_h",
+        "Host H",
+    )
+    assert actual["addr2"].best_actor == "nested_x"
