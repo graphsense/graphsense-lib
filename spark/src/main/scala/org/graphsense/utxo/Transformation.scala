@@ -4,14 +4,10 @@ import org.apache.spark.sql.{Dataset, Encoder, SparkSession}
 import org.apache.spark.sql.expressions.Window
 import org.apache.spark.sql.functions.{
   array,
-  coalesce,
   col,
   count,
-  date_format,
   explode,
-  from_unixtime,
   lit,
-  map_values,
   max,
   min,
   posexplode,
@@ -19,8 +15,6 @@ import org.apache.spark.sql.functions.{
   size,
   struct,
   sum,
-  to_date,
-  typedLit,
   when
 }
 import org.apache.spark.sql.types.{ByteType, FloatType, IntegerType}
@@ -66,46 +60,14 @@ class Transformation(
       blocks: Dataset[Block],
       exchangeRates: Dataset[ExchangeRatesRaw]
   ): Dataset[ExchangeRates] = {
-    val blocksDate = blocks
-      .withColumn(
-        F.date,
-        date_format(
-          to_date(from_unixtime(col(F.timestamp), "yyyy-MM-dd")),
-          "yyyy-MM-dd"
-        )
-      )
-      .select(F.blockId, F.date)
-
-    val maxDateExchangeRates =
-      exchangeRates.select(max(F.date)).first.getString(0)
-    val maxDateBlocks = blocksDate.select(max(F.date)).first.getString(0)
-    if (maxDateExchangeRates < maxDateBlocks) {
-      val noBlocksRemove =
-        blocksDate.filter(col(F.date) > maxDateExchangeRates).count()
-      println(
-        s"WARNING: exchange rates not available for all blocks, removing ${noBlocksRemove} blocks"
-      )
-    }
     noFiatCurrencies = Some(
       exchangeRates.select(size(col(F.fiatValues))).distinct.first.getInt(0)
     )
-
-    blocksDate
-      .join(exchangeRates, Seq(F.date), "left")
-      // remove blocks with missing exchange rate values at the end
-      .filter(col(F.date) <= maxDateExchangeRates)
-      .withColumn(F.fiatValues, map_values(col(F.fiatValues)))
-      // fill remaining missing values in column fiatValue with zeros
-      .withColumn(
-        F.fiatValues,
-        coalesce(
-          col(F.fiatValues),
-          typedLit(Array.fill[Float](noFiatCurrencies.get)(0))
-        )
-      )
-      .drop(F.date)
-      .sort(F.blockId)
-      .as[ExchangeRates]
+    TransformHelpers.computeExchangeRates(
+      blocks,
+      exchangeRates,
+      noFiatCurrencies.get
+    )
   }
 
   def addCoinbaseAddress(tx: Dataset[Transaction]): Dataset[Transaction] = {

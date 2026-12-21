@@ -4,7 +4,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
+### Added
+- **Exchange rates finer than one per day.** A raw `exchange_rates` row may be
+  for a UTC time in steps of 5 minutes (`date` = `2018-06-27 13:20`) instead of
+  a day (`2018-06-27`). A block gets the latest rate within its hour, else that
+  of its day. Any other date format now stops the job; before, such a row was
+  ignored and its blocks got zero rates.
 ### Fixed
+- **Exchange rates are matched to blocks by UTC day**, whatever the Spark
+  session time zone. On a host with another time zone, blocks around midnight
+  got the rate of the neighbouring day.
 - **`AddressDecoder` decodes ZEC `tu1…` addresses** (lookup strings of NU8
   post-quantum transparent outputs, bech32 alphabet), the counterpart of the
   library's address codec since 2.26.1.
