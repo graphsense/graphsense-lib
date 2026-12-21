@@ -421,3 +421,35 @@ async def test_parity_nested_actor_shows_its_host():
         "Host H",
     )
     assert actual["addr2"].best_actor == "nested_x"
+
+
+@pytest.mark.asyncio
+async def test_parity_nested_actor_shows_the_host_of_its_cluster():
+    tags = {
+        "addr1": [
+            _make_tag("addr1", "Nested X", confidence_level=90, actor="nested_x")
+        ],
+    }
+    svc = _build_service(
+        tags,
+        best_cluster_tag_by_cluster={
+            100: _make_tag("definer", "Host H", confidence_level=70, actor="host_h")
+        },
+        cluster_id_by_address={"addr1": 100},
+    )
+
+    expected = await _per_address_baseline(
+        svc, "btc", list(tags), ["public"], include_best_cluster_tag=True
+    )
+    actual = await svc.get_tag_summaries_by_subject_ids(
+        network="btc",
+        subject_ids=list(tags),
+        tagstore_groups=["public"],
+        include_best_cluster_tag=True,
+    )
+
+    assert actual == expected
+    assert (actual["addr1"].best_actor, actual["addr1"].best_label) == (
+        "host_h",
+        "Host H",
+    )

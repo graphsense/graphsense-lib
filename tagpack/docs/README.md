@@ -257,10 +257,10 @@ that shows the nested service and hides the host is reported.
 
 `nested_in` also changes the tag summary: if an address is tagged with both the
 nested actor and its host, `best_actor` and `best_label` show the host, whatever
-the confidence of the host's tags. Only actor tags on the address itself count,
-not mentions and not the tag inherited from the cluster, so an address tagged
-only with the nested actor keeps showing it. The tag list and the label summary
-still contain both. The other three fields do not change the tag summary.
+the confidence of the host's tags. The host's tag can be on the address itself
+or be the cluster definer tag the address inherits; other tags in the cluster
+and mentions do not count, so an address tagged only with the nested actor
+keeps showing it. The tag list and the label summary still contain both. The other three fields do not change the tag summary.
 
 Like all context fields, they are only read by tools that know them: older
 graphsense-lib versions ignore them, so adding them to an actorpack does not

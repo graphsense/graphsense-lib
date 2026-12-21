@@ -371,16 +371,53 @@ def test_nested_actors_vote_for_their_host():
     ) == ("other", "Other")
 
 
-def test_nested_actor_needs_a_direct_actor_tag_of_the_host():
+def _inherited_tag(label, actor, **kwargs):
+    # the cluster's definer sits on another address than the summarized one
+    t = _actor_tag(label, actor, **kwargs)
+    t.identifier += "x"
+    t.inherited_from = InheritedFrom.CLUSTER
+    t.is_cluster_definer = True
+    return t
+
+
+def test_nested_actor_needs_an_actor_tag_of_the_host():
     shop = _actor_tag("Shop", "shop", confidence_level=90)
     mention = _actor_tag("Host", "host", tag_type="mention", confidence_level=20)
-    inherited = _actor_tag("Host", "host", confidence_level=50)
-    inherited.inherited_from = InheritedFrom.CLUSTER
+    inherited_mention = _inherited_tag(
+        "Host", "host", tag_type="mention", confidence_level=20
+    )
     other_address = _actor_tag("Host", "host", confidence_level=50)
     other_address.identifier = shop.identifier + "x"
 
-    for host in (mention, inherited, other_address):
+    for host in (mention, inherited_mention, other_address):
         assert _summary(shop, host) == ("shop", "Shop")
+
+
+def test_nested_actor_host_from_the_cluster_definer():
+    shop = _actor_tag("Shop", "shop", confidence_level=90)
+    # also below the confidence threshold
+    for level in (70, 20):
+        host = _inherited_tag("Host", "host", confidence_level=level)
+        assert _summary(shop, host, nested_in=None) == ("shop", "Shop")
+        assert _summary(shop, host) == _summary(host, shop) == ("host", "Host")
+
+    # a cluster of another actor does not overrule the address's own tag
+    other = _inherited_tag("Other", "other", confidence_level=70)
+    assert _summary(shop, other) == ("shop", "Shop")
+    # nor does a nested actor that is only inherited turn into its host
+    assert _summary(_inherited_tag("Shop", "shop", confidence_level=70)) == (
+        "shop",
+        "Shop",
+    )
+
+
+def test_nested_actor_prefers_the_host_on_the_address():
+    multi = _actor_tag("Multi", "multi", confidence_level=90)
+    direct = _actor_tag("Host", "host", confidence_level=20)
+    inherited = _inherited_tag("Host 2", "host_2", confidence_level=70)
+
+    assert _summary(multi, inherited) == ("host_2", "Host 2")
+    assert _summary(multi, direct, inherited) == ("host", "Host")
 
 
 def test_nested_actor_with_several_hosts_takes_the_most_confident():
