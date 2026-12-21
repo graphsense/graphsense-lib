@@ -445,3 +445,38 @@ def test_no_merge_hint_for_actors_declared_same_as(actorpack, caplog):
     actorpack.validate()
     assert "share the same domain 0xnodes.io" in caplog.text
     assert first["id"] == "0xnodes"
+
+
+def _pack_with_arkham_ids(schema, taxonomies, *ids_per_actor):
+    return ActorPack(
+        "http://example.com",
+        {
+            "title": "Actors",
+            "creator": "GraphSense Team",
+            "lastmod": "2021-04-21",
+            "categories": ["exchange"],
+            "actors": [
+                {
+                    "id": f"actor{i}",
+                    "label": f"Actor {i}",
+                    "uri": f"https://actor{i}.io/",
+                    "context": {"arkham_ids": ids},
+                }
+                for i, ids in enumerate(ids_per_actor)
+            ],
+        },
+        schema,
+        taxonomies,
+    )
+
+
+def test_arkham_ids_shared_by_actors_are_reported(schema, taxonomies, caplog):
+    assert _pack_with_arkham_ids(schema, taxonomies, ["a"], ["b"]).validate()
+    assert "arkham_id" not in caplog.text
+    assert _pack_with_arkham_ids(schema, taxonomies, ["a"], ["A"]).validate()
+    assert "same arkham_id a" in caplog.text
+
+
+def test_arkham_ids_must_be_text(schema, taxonomies):
+    with pytest.raises(ValidationError, match="arkham_ids"):
+        _pack_with_arkham_ids(schema, taxonomies, [1]).validate()

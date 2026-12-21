@@ -43,6 +43,7 @@ from graphsenselib.utils.constants import (
     to_raw_fresh_cluster_id,
 )
 
+from ..algorithms.external_actors import ActorReference
 from .database import get_db_engine_async
 from .errors import TagAlreadyExistsException, UnknownConceptsException
 from .models import (
@@ -765,6 +766,12 @@ def _get_tags_by_label_stmt(
 
 def _get_actor_by_id_stmt(actor: str):
     return select(Actor).where(Actor.id == actor)
+
+
+def _get_actor_references_stmt():
+    # Columns, not Actor: loading the entity adds queries for its concepts and
+    # jurisdictions.
+    return select(Actor.id, Actor.uri, Actor.context)
 
 
 def _get_actor_tag_count_stmt(actor: str):
@@ -1615,6 +1622,12 @@ class TagstoreDbAsync:
             return ActorPublic.fromDB(actor, tag_count=tag_count)
 
         return None
+
+    @_inject_session
+    async def get_actor_references(self, session=None) -> List[ActorReference]:
+        """All actors, with what external_actors matches entities on."""
+        rows = await session.exec(_get_actor_references_stmt())
+        return [ActorReference(*row) for row in rows]
 
     @_inject_session
     async def _get_tags_by_actorid(

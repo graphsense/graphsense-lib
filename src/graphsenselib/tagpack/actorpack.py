@@ -209,6 +209,7 @@ class ActorPack(object):
         github_organisation_overlap = defaultdict(set)
         coingecko_id_overlap = defaultdict(set)
         defilama_id_overlap = defaultdict(set)
+        arkham_id_overlap = defaultdict(set)
         ids = defaultdict(int)
         for actor in self.get_unique_actors():
             # check if mandatory actor fields are defined
@@ -277,6 +278,9 @@ class ActorPack(object):
 
             for dl_id in actor.defilama_ids:
                 defilama_id_overlap[dl_id.strip().lower()].add(actor.identifier)
+
+            for ark_id in actor.arkham_ids:
+                arkham_id_overlap[ark_id.strip().lower()].add(actor.identifier)
 
         unique_actors = self.get_unique_actors()
         missing_mappings = []
@@ -410,6 +414,14 @@ class ActorPack(object):
                     "Please consider merging them"
                 )
 
+        for ark_id, actors in arkham_id_overlap.items():
+            # also between same_as actors: a shared id matches none of them
+            if len(actors) > 1:
+                logger.warning(
+                    f"Actors share the same arkham_id {ark_id}: {actors}. "
+                    "Please keep it on one of them"
+                )
+
         log_text_warnings(f"[{self.uri}] " if self.uri else "", text_warnings)
 
         if self._duplicates:
@@ -495,6 +507,10 @@ class Actor(object):
     @property
     def defilama_ids(self):
         return self.context.get("defilama_ids", []) or []
+
+    @property
+    def arkham_ids(self):
+        return self.context.get("arkham_ids", []) or []
 
     @property
     def same_as(self):

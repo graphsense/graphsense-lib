@@ -67,6 +67,12 @@ context:
     type: list
     item_type: text
     mandatory: false
+  # Ids of this actor's entities at an external tag source; they decide which
+  # actor its tags get (tagstore/algorithms/external_actors.py).
+  arkham_ids:
+    type: list
+    item_type: text
+    mandatory: false
   twitter_handle:
     type: text
     mandatory: false

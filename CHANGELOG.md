@@ -16,6 +16,7 @@ Use one changelog file, but separate entries by track in each release window.
 
 #### Added
 - **Tagpacks can go into their own access group, visible only to the callers granted it.** The sync config takes `group:<name>` next to `public` and `private`, `tagpack insert` takes `--acl-group <name>`. In the REST API the caller's roles open a group: with the new setting `tagstore_group_role_prefix: tags-group-`, the role `tags-group-x` in `X-Consumer-Groups` opens group `x`, so a new group needs no REST config. Without the setting nobody sees the tags.
+- **Actors can list their ids at an external tag source (`arkham_ids` in the actor context, like `coingecko_ids`), and `tagstore/algorithms/external_actors.py` finds the actor of an external entity:** by that id, else by website, else by Twitter account; ambiguous ones match no actor. Not used by the REST API yet, and the actor API does not return the field.
 
 #### Changed
 - **`tagpack-tool sync` refuses an unknown access field in the repo list**, before importing anything, and the groups every caller sees (`group:public`, `group:develop`). Before, any value but `public` (a typo included) imported the repo as private.
