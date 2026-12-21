@@ -46,9 +46,24 @@ from .cassandra import (
 
 CONCURRENCY = 2000
 DATE_FORMAT = "%Y-%m-%d"
+# Raw exchange_rates may hold rates finer than a day, on this grid (UTC).
+RATE_TIME_FORMAT = "%Y-%m-%d %H:%M"
+RATE_GRID_MINUTES = 5
 FIRST_BLOCK = defaultdict(lambda: 0)
 FIRST_BLOCK["trx"] = 1
 logger = logging.getLogger(__name__)
+
+
+def exchange_rate_keys(ts: datetime) -> list[str]:
+    """`date` keys of the raw rates for a UTC time, best match first.
+
+    The grid times of its hour up to `ts`, latest first, then its day.
+    """
+    last = ts.minute - ts.minute % RATE_GRID_MINUTES
+    return [
+        ts.replace(minute=m).strftime(RATE_TIME_FORMAT)
+        for m in range(last, -1, -RATE_GRID_MINUTES)
+    ] + [ts.strftime(DATE_FORMAT)]
 
 
 def _align_datetime_timezones(
@@ -649,10 +664,17 @@ class RawDb(ABC, WithinKeyspace, DbReaderMixin, DbWriterMixin):
         return list(r)
 
     def get_last_exchange_rate_date(self, table=None) -> Optional[datetime]:
-        ra = self.get_exchange_rates(table=table)
-        return (
-            max([datetime.fromisoformat(r.date) for r in ra]) if len(ra) > 0 else None
-        )
+        """Most recent day with a daily rate (fetch resume).
+
+        Rows finer than a day are loaded by the user, the fetchers only write
+        daily ones, so those rows must not make them skip days.
+        """
+        days = [
+            datetime.fromisoformat(r.date)
+            for r in self.get_exchange_rates(table=table)
+            if " " not in r.date
+        ]
+        return max(days, default=None)
 
     def get_exchange_rates_by_date(self, date) -> Iterable:
         date_str = date.strftime(DATE_FORMAT)
@@ -722,8 +744,16 @@ class RawDb(ABC, WithinKeyspace, DbReaderMixin, DbWriterMixin):
         return btc[block]
 
     def get_exchange_rates_batch(self, dates: list[datetime]):
+        """Raw rates that may apply to `dates`: {date key: row or None}."""
         stmt = self.select_stmt("exchange_rates", where={"date": "?"}, limit=1)
-        ds = list({date.strftime(DATE_FORMAT) for date in dates if date is not None})
+        ds = list(
+            {
+                key
+                for date in dates
+                if date is not None
+                for key in exchange_rate_keys(date)
+            }
+        )
         results = self._db.execute_batch(stmt, [(d, [d]) for d in ds])
 
         # TODO maybe refactor with _at_most_one?
@@ -734,8 +764,18 @@ class RawDb(ABC, WithinKeyspace, DbReaderMixin, DbWriterMixin):
         return {a: get_result_item(row) for (a, row) in results}
 
     def get_exchange_rates_for_block_batch(self, batch: list[int]):
+        """Rate per block: the latest one within its UTC hour, else that of its day.
+
+        Must match TransformHelpers.computeExchangeRates in spark/.
+        """
         block_to_ts = self.get_block_timestamps_batch(batch)
         exchange_rate_to_date = self.get_exchange_rates_batch(block_to_ts.values())
+
+        def get_rate(ts):
+            if ts is None:
+                return None
+            candidates = (exchange_rate_to_date[k] for k in exchange_rate_keys(ts))
+            return next((er for er in candidates if er is not None), None)
 
         def get_values_list(er):
             return (
@@ -744,17 +784,7 @@ class RawDb(ABC, WithinKeyspace, DbReaderMixin, DbWriterMixin):
                 else None
             )
 
-        ers = [
-            (
-                b,
-                (
-                    exchange_rate_to_date[block_to_ts[b].strftime(DATE_FORMAT)]
-                    if block_to_ts[b] is not None
-                    else None
-                ),
-            )
-            for b in batch
-        ]
+        ers = [(b, get_rate(block_to_ts[b])) for b in batch]
         return [{"block_id": b, "fiat_values": get_values_list(er)} for b, er in ers]
 
     def get_last_token_exchange_rate_date(self, asset) -> Optional[datetime]:

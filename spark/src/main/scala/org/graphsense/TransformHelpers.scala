@@ -6,21 +6,29 @@ import org.apache.spark.sql.functions.{
   array,
   coalesce,
   col,
+  collect_list,
+  concat,
+  date_add,
+  filter,
   floor,
   hex,
   least,
   lit,
+  lpad,
   map_keys,
+  map_values,
   max,
   row_number,
+  sort_array,
   struct,
   substring,
   sum,
+  try_element_at,
   typedLit,
   when
 }
 import org.apache.spark.sql.types.{DataType, FloatType, IntegerType, LongType}
-import org.graphsense.models.ExchangeRatesRaw
+import org.graphsense.models.{ExchangeRates, ExchangeRatesRaw}
 import org.apache.spark.sql.AnalysisException
 import org.graphsense.Util._
 import org.apache.spark.sql.SparkSession
@@ -207,6 +215,121 @@ object TransformHelpers {
         "No fiat currencies found. Exchange rates table might be empty."
       )
     currencies.rdd.map(r => r(0).asInstanceOf[Seq[String]]).collect()(0)
+  }
+
+  /** UTC day (`yyyy-MM-dd`) of a unix timestamp in seconds. Plain arithmetic,
+    * so the result does not depend on `spark.sql.session.timeZone`.
+    */
+  def utcDay(timestamp: Column): Column =
+    date_add(
+      lit("1970-01-01").cast("date"),
+      floor(timestamp / 86400).cast(IntegerType)
+    ).cast("string")
+
+  /** UTC hour (`yyyy-MM-dd HH`) of a unix timestamp in seconds. */
+  def utcHour(timestamp: Column): Column =
+    concat(
+      utcDay(timestamp),
+      lit(" "),
+      lpad(floor((timestamp % 86400) / 3600).cast("string"), 2, "0")
+    )
+
+  /** Map the raw exchange rates to blocks.
+    *
+    * The `date` of a raw rate is a UTC day (`yyyy-MM-dd`) or a UTC time on a
+    * 5-minute grid (`yyyy-MM-dd HH:mm`). A block gets the latest rate at or
+    * before its timestamp within its hour, else the rate of its day, else
+    * zeros. Blocks after the last hour with a rate are removed.
+    *
+    * The delta updater (`get_exchange_rates_for_block_batch` in
+    * `db/analytics.py`) has to look up rates the same way.
+    *
+    * @param blocks
+    *   needs the columns `blockId` and `timestamp`
+    */
+  def computeExchangeRates(
+      blocks: Dataset[_],
+      exchangeRates: Dataset[ExchangeRatesRaw],
+      noFiatCurrencies: Int
+  ): Dataset[ExchangeRates] = {
+    import blocks.sparkSession.implicits._
+
+    val isDay = col("date").rlike("^\\d{4}-\\d{2}-\\d{2}$")
+    val isTime = col("date").rlike(
+      "^\\d{4}-\\d{2}-\\d{2} ([01]\\d|2[0-3]):[0-5][05]$"
+    )
+
+    // Such a row would match no block and silently leave its rates at zero.
+    exchangeRates.filter(!(isDay || isTime)).head(1).foreach { r =>
+      throw new Exception(
+        s"Invalid date '${r.date}' in raw exchange rates table, expected " +
+          "'yyyy-MM-dd' or 'yyyy-MM-dd HH:mm' (UTC, minutes in steps of 5)"
+      )
+    }
+
+    val dailyRates = exchangeRates
+      .filter(isDay)
+      .select(col("date").as("day"), map_values(col("fiatValues")).as("daily"))
+
+    // all rates of an hour in one row, ordered by minute
+    val timedRates = exchangeRates
+      .filter(isTime && col("fiatValues").isNotNull)
+      .groupBy(substring(col("date"), 1, 13).as("hour"))
+      .agg(
+        sort_array(
+          collect_list(
+            struct(
+              substring(col("date"), 15, 2).cast(IntegerType).as("minute"),
+              map_values(col("fiatValues")).as("values")
+            )
+          )
+        ).as("timed")
+      )
+
+    // a daily rate covers its day up to the last hour
+    val lastHour = exchangeRates
+      .select(
+        max(
+          when(isDay, concat(col("date"), lit(" 23")))
+            .otherwise(substring(col("date"), 1, 13))
+        )
+      )
+      .first
+      .getString(0)
+
+    val blocksDate = blocks.select(
+      col("blockId"),
+      utcDay(col("timestamp")).as("day"),
+      utcHour(col("timestamp")).as("hour"),
+      floor((col("timestamp") % 3600) / 60).as("blockMinute")
+    )
+
+    val noBlocksRemove = blocksDate.filter(col("hour") > lastHour).count()
+    if (noBlocksRemove > 0) {
+      println(
+        s"WARNING: exchange rates (${lastHour}h UTC) not available for all blocks, removing ${noBlocksRemove} blocks"
+      )
+    }
+
+    blocksDate
+      // remove blocks with missing exchange rate values at the end
+      .filter(col("hour") <= lastHour)
+      .join(timedRates, Seq("hour"), "left")
+      .join(dailyRates, Seq("day"), "left")
+      .select(
+        col("blockId"),
+        // fill remaining missing values with zeros
+        coalesce(
+          try_element_at(
+            filter(col("timed"), _.getField("minute") <= col("blockMinute")),
+            lit(-1)
+          ).getField("values"),
+          col("daily"),
+          typedLit(Array.fill[Float](noFiatCurrencies)(0))
+        ).as("fiatValues")
+      )
+      .sort("blockId")
+      .as[ExchangeRates]
   }
 
   def getZeroCurrencyValue(

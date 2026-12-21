@@ -883,6 +883,23 @@ graphsense-cli exchange-rates coinmarketcap -e dev -c btc
 graphsense-cli exchange-rates cryptocompare ingest -e dev -c btc --abort-on-gaps
 ```
 
+The fetchers write one rate per day. For finer rates (hourly, every 20 minutes,
+...), load your own rows into the raw `exchange_rates` table, with the UTC time
+as `date`, minutes in steps of 5:
+
+```
+date,fiat_values
+2018-06-27,"{'EUR': 5287.16}"
+2018-06-27 13:00,"{'EUR': 5291.02}"
+2018-06-27 13:20,"{'EUR': 5293.48}"
+```
+
+A block gets the latest rate at or before its timestamp within the same hour,
+else the rate of its day. A full transform sets the rate to 0 where both are
+missing, so keep the daily rows as a fallback. All rows need the same
+currencies. Rates are applied when a block is transformed, so changing them
+later needs a new full transform.
+
 ### Monitoring
 
 Monitor GraphSense infrastructure health and state.

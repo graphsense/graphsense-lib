@@ -10,9 +10,7 @@ import org.apache.spark.sql.functions.{
   collect_set,
   count,
   countDistinct,
-  date_format,
   element_at,
-  from_unixtime,
   lit,
   map_from_entries,
   map_values,
@@ -21,9 +19,7 @@ import org.apache.spark.sql.functions.{
   row_number,
   size,
   sum,
-  to_date,
   transform,
-  typedLit,
   when
 }
 import org.apache.spark.sql.types.{DecimalType, FloatType}
@@ -75,47 +71,14 @@ class EthTransformation(
       blocks: Dataset[Block],
       exchangeRates: Dataset[ExchangeRatesRaw]
   ): Dataset[ExchangeRates] = {
-    val blocksDate = blocks
-      .withColumn(
-        "date",
-        date_format(
-          to_date(from_unixtime(col("timestamp"), "yyyy-MM-dd")),
-          "yyyy-MM-dd"
-        )
-      )
-      .select("blockId", "date")
-
-    val maxDateExchangeRates =
-      exchangeRates.select(max(col("date"))).first.getString(0)
-    val maxDateBlocks = blocksDate.select(max(col("date"))).first.getString(0)
-    if (maxDateExchangeRates < maxDateBlocks) {
-      val noBlocksRemove =
-        blocksDate.filter(col("date") > maxDateExchangeRates).count()
-      println(
-        s"WARNING: exchange rates (${maxDateExchangeRates}) not available for all blocks, removing ${noBlocksRemove} blocks"
-      )
-    }
-
     noFiatCurrencies = Some(
       exchangeRates.select(size(col("fiatValues"))).distinct.first.getInt(0)
     )
-
-    blocksDate
-      .join(exchangeRates, Seq("date"), "left")
-      // remove blocks with missing exchange rate values at the end
-      .filter(col("date") <= maxDateExchangeRates)
-      .withColumn("fiatValues", map_values(col("fiatValues")))
-      // fill remaining missing values in column fiatValue with zeros
-      .withColumn(
-        "fiatValues",
-        coalesce(
-          col("fiatValues"),
-          typedLit(Array.fill[Float](noFiatCurrencies.get)(0))
-        )
-      )
-      .drop("date")
-      .sort("blockId")
-      .as[ExchangeRates]
+    TransformHelpers.computeExchangeRates(
+      blocks,
+      exchangeRates,
+      noFiatCurrencies.get
+    )
   }
 
   def computeTokenExchangeRates(
@@ -125,13 +88,7 @@ class EthTransformation(
       tokenConfigurations: Dataset[TokenConfiguration]
   ): Dataset[TokenExchangeRates] = {
     val blocksDate = blocks
-      .withColumn(
-        "date",
-        date_format(
-          to_date(from_unixtime(col("timestamp"), "yyyy-MM-dd")),
-          "yyyy-MM-dd"
-        )
-      )
+      .withColumn("date", TransformHelpers.utcDay(col("timestamp")))
       .select("blockId", "date")
 
     val unpeggedAssets = tokenConfigurations
