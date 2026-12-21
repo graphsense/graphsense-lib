@@ -499,3 +499,13 @@ def test_cli_list_bad_text(rc_db, tmp_path):
     assert rows["1Txt2"]["value"] == "bell\\x07label"
     assert rows["1Txt2"]["pack_uri"] == "https://example.com/tp1.yaml"
     assert "2 bad values in 1 packs" in res.stderr
+
+
+async def test_nested_in_relations_are_read_once(rc_db):
+    db = TagstoreDbAsync.from_url(rc_db["async_url"])
+    try:
+        relations = await db.get_nested_in()
+        assert relations == {"rebrand_client": ["rebrand_new"]}
+        assert await db.get_nested_in() is relations
+    finally:
+        await db.engine.dispose()

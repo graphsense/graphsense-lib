@@ -67,6 +67,9 @@ class FakeTagstore:
     async def get_tags_by_subjectids(self, subject_ids, groups, network=None):
         return {}
 
+    async def get_nested_in(self):
+        return {}
+
     async def get_best_cluster_tag(self, cluster_id, currency, groups):
         return self.best_by_public_id.get(cluster_id)
 

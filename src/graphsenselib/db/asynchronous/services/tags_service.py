@@ -91,6 +91,7 @@ class TagstoreProtocol(Protocol):
         groups: List[str],
         network: Optional[str] = None,
     ) -> Dict[str, List["TagPublic"]]: ...  # noqa: F821
+    async def get_nested_in(self) -> Dict[str, List[str]]: ...
     async def get_best_cluster_tag(
         self, cluster_id: int, currency: str, groups: List[str]
     ) -> Optional[Any]: ...
@@ -474,6 +475,7 @@ class TagsService:
             config=TagDigestComputationConfig().with_only_propagate_high_confidence_actors(
                 only_propagate_high_confidence_actors
             ),
+            nested_in=await self.tagstore.get_nested_in(),
         )
         return self._tag_summary_from_tag_digest(digest)
 
@@ -569,10 +571,11 @@ class TagsService:
             )
         )
 
+        nested_in = await self.tagstore.get_nested_in()
         summaries_by_canon: Dict[str, TagSummary] = {}
         for canon in unique_canon:
             tags = tags_by_subject.get(canon, [])
-            digest = compute_tag_digest(tags, config=config)
+            digest = compute_tag_digest(tags, config=config, nested_in=nested_in)
             summaries_by_canon[canon] = self._tag_summary_from_tag_digest(digest)
         d_digest = time.perf_counter() - t_digest
 

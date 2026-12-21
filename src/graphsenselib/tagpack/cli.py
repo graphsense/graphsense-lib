@@ -3361,7 +3361,7 @@ def ranking_conflicts(
     Runs every exchange-tagged address through the same tag digest REST
     serves, and reports those whose best_actor/best_label is not one of their
     exchange tags (or the same organisation, declared as same_as or
-    sub_service_of in the actorpacks, or a service nested_in it), with reason
+    sub_service_of in the actorpacks, or a host it is nested_in), with reason
     codes. Also checks each multi-address cluster's
     selected definer against the confidence-weighted majority of its definers.
     """

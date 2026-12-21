@@ -342,28 +342,36 @@ def test_nested_service_counts_one_way():
         nested=[("service_x", "exchange_a"), ("exchange_b", "custodian")]
     )
 
-    # a gambling service running on exchange_a's accounts is shown on an
-    # exchange_a deposit address: the more specific operator, nothing hidden
-    nested_shown = [
+    # a gambling service running on exchange_a's accounts: the summary shows
+    # the exchange although the service's tag is more confident
+    service_stronger = [
         tag("Service X", 90, actor="service_x", category="gambling"),
         tag("Exchange A Deposit", 20, actor="exchange_a", category="exchange"),
     ]
-    assert evaluate_address("BTC", ADDR, nested_shown, None, EXCHANGES) is not None
+    assert evaluate_address("BTC", ADDR, service_stronger, None, EXCHANGES) is not None
     assert (
-        evaluate_address("BTC", ADDR, nested_shown, None, EXCHANGES, relations=rel)
+        evaluate_address("BTC", ADDR, service_stronger, None, EXCHANGES, relations=rel)
         is None
     )
 
-    # exchange_b keeps its funds with a custodian; showing the custodian hides
-    # the exchange, so it stays a finding
-    host_shown = [
+    # exchange_b keeps its funds with a custodian; showing the custodian is
+    # what the summary does on purpose, so it is no finding
+    host_stronger = [
         tag("Custodian", 90, actor="custodian", category="wallet_service"),
         tag("Exchange B", 20, actor="exchange_b", category="exchange"),
     ]
-    assert evaluate_address("BTC", ADDR, host_shown, None, EXCHANGES, relations=rel)
+    assert evaluate_address("BTC", ADDR, host_stronger, None, EXCHANGES) is not None
+    assert (
+        evaluate_address("BTC", ADDR, host_stronger, None, EXCHANGES, relations=rel)
+        is None
+    )
+
+    # the other way round the host is hidden
+    assert rel.shows_attributed(shown="custodian", attributed="exchange_b")
+    assert not rel.shows_attributed(shown="exchange_b", attributed="custodian")
 
     # either way the pair is no actor conflict
-    for tags in (nested_shown, host_shown):
+    for tags in (service_stronger, host_stronger):
         assert address_actor_conflict("BTC", ADDR, tags) is not None
         assert address_actor_conflict("BTC", ADDR, tags, rel) is None
 

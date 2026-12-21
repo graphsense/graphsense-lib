@@ -2,7 +2,7 @@ import re
 from collections import Counter, defaultdict
 from functools import lru_cache
 from importlib.resources import files
-from typing import Dict, FrozenSet, List, Optional
+from typing import Collection, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from pydantic import BaseModel
 
@@ -205,6 +205,39 @@ def _direct_actors(tags: List[TagPublic]) -> Dict[str, int]:
     return out
 
 
+def _hosts_of_nested_actors(
+    tags: List[TagPublic], nested_in: Mapping[str, Collection[str]]
+) -> Dict[Tuple[str, str], str]:
+    """(address, nested actor) -> host that tags the address or its cluster.
+
+    The nested actor needs a direct tag. The host needs a direct tag on the
+    same address, or the tag the address inherits from its cluster: that one
+    is a cluster definer, which says who runs the whole cluster. Other tags in
+    the cluster are not in ``tags`` and do not count, nor do mentions. A
+    direct host goes before an inherited one; among several, the most
+    confident tag decides, then the actor id.
+
+    The network is ignored, as in the rest of the summary: an EVM address is
+    listed with its tags of every network.
+    """
+    direct: Dict[str, Dict[str, int]] = defaultdict(dict)
+    inherited: Dict[str, int] = {}
+    for t in tags:
+        actor = _actor_of(t)
+        if actor is not None and t.tag_type == "actor":
+            levels = inherited if _is_cluster_inherited(t) else direct[t.identifier]
+            levels[actor] = max(levels.get(actor, 0), t.confidence_level or 0)
+    out = {}
+    for address, own in direct.items():
+        for actor in own:
+            for levels in (own, inherited):
+                hosts = [h for h in nested_in.get(actor, ()) if h in levels]
+                if hosts:
+                    out[(address, actor)] = min(hosts, key=lambda h: (-levels[h], h))
+                    break
+    return out
+
+
 def tag_summary_ambiguities(
     tags: List[TagPublic], best_label_concepts: Optional[List[str]] = None
 ) -> List[str]:
@@ -264,7 +297,16 @@ def compute_actor_confidence_threshold(
 def compute_tag_digest(
     tags: List[TagPublic],
     config: TagDigestComputationConfig = TagDigestComputationConfig(),
+    nested_in: Optional[Mapping[str, Collection[str]]] = None,
 ) -> TagDigest:
+    """Summary of ``tags``.
+
+    nested_in: actor -> the actors it is nested in (actorpack ``nested_in``).
+    Where an address is tagged with an actor and a host of it is on the
+    address or on the tag inherited from its cluster, the actor's tags vote
+    for the host, so the host is shown whatever the confidence of its own
+    tags. The label summary still lists both.
+    """
     tags_count = 0
     total_words = 0
     tags_count_cluster = 0
@@ -276,6 +318,8 @@ def compute_tag_digest(
     own_label_counter = wCounter()
     concepts_counter = wCounter()
     actor_labels = defaultdict(wCounter)
+    host_of = _hosts_of_nested_actors(tags, nested_in or {})
+    hosts = set(host_of.values())
 
     label_summary = defaultdict(
         lambda: {
@@ -330,6 +374,11 @@ def compute_tag_digest(
                 own_label_counter.add(nlabel, w)
 
             # add actor
+            actor_key = (t.identifier, t.actor)
+            if t.tag_type == "actor" and t.actor in hosts:
+                # best_label comes from the host's own tags, also when they
+                # are below the confidence threshold
+                actor_labels[t.actor].add(nlabel, weight=w)
             if (
                 t.actor is not None
                 and len(t.actor.strip()) > 0
@@ -339,8 +388,12 @@ def compute_tag_digest(
                     or t.tag_type == "actor"
                 )
             ):
-                actor_labels[t.actor].add(nlabel, weight=w)
-                actor_counter.add(t.actor, weight=w)
+                if t.tag_type == "actor" and actor_key in host_of:
+                    actor_counter.add(host_of[actor_key], weight=w)
+                else:
+                    if t.actor not in hosts:
+                        actor_labels[t.actor].add(nlabel, weight=w)
+                    actor_counter.add(t.actor, weight=w)
 
             if t.concepts:
                 for x in t.concepts:
