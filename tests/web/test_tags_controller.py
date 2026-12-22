@@ -133,6 +133,12 @@ def test_list_address_tags(client):
     result = get_json(client, path, label="TagA")
     assert [eth_tag3.to_dict()] == result["address_tags"]
 
+    # the label search ignores case
+    result = get_json(client, path, label="taga")
+    assert [eth_tag3.to_dict()] == result["address_tags"]
+    result = get_json(client, path, label="CiMeDy")
+    assert [tag6.to_dict(), tag7.to_dict()] == result["address_tags"]
+
 
 def test_list_concepts(client):
     path = "/tags/taxonomies/{taxonomy}/concepts"

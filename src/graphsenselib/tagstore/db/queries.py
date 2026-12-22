@@ -750,7 +750,10 @@ def _get_tags_by_label_stmt(
         .options(joinedload(Tag.concepts))
         .options(joinedload(Tag.tag_type))
         .options(joinedload(Tag.tag_subject))
-        .where(Tag.label.like(f"%{escaped}%", escape="\\"))
+        # ILIKE, like the trigram index (tag_label_like_idx), which ignores
+        # case: a case-sensitive LIKE makes Postgres fetch every row whose
+        # label matches in another case, only to drop it at the recheck.
+        .where(Tag.label.ilike(f"%{escaped}%", escape="\\"))
         .where(Tag.tagpack_id == TagPack.id)
         .where(TagPack.acl_group.in_(groups))
         # deterministic order so OFFSET/LIMIT pages don't overlap or drop rows
