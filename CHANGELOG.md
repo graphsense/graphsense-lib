@@ -15,7 +15,7 @@ Use one changelog file, but separate entries by track in each release window.
 ### Web API + Python client
 
 #### Fixed
-- **Address transaction lists resolve WETH/WTRX wrap and unwrap rows.** `fetch_token_transaction(s)` also reads WETH9/WTRX `Deposit` and `Withdrawal` logs, so `/addresses/{address}/txs` and `/links` no longer raise `NotFoundException` on rows the fixed delta updater or Spark writes. Rows of other tokens still query only `Transfer`.
+- **Address transaction lists resolve WETH/WTRX wrap and unwrap rows.** `fetch_token_transaction(s)` also reads WETH9/WTRX `Deposit` and `Withdrawal` logs, so `/addresses/{address}/txs` and `/links` no longer raise `NotFoundException` on rows the fixed delta updater or Spark writes. One log query per block covers all three topics.
 
 ### Library
 

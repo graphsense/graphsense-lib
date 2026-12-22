@@ -6,7 +6,7 @@ import org.graphsense.account.models.{Log, TokenTransfer}
 import org.web3j.abi.{EventEncoder, FunctionReturnDecoder, TypeReference}
 import org.web3j.abi.datatypes.Event
 import scala.collection.JavaConverters._
-import scala.util.{Failure, Success, Try}
+import scala.util.Try
 
 object Erc20Decoder {
 
@@ -35,20 +35,20 @@ object Erc20Decoder {
   // WTRX, TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR (EVM form, as Tron logs store it)
   val wtrxAddress = "0x891cdb91d149f23b1a45d9c5ca78a88d0cb44c18"
   val wrappedNativeAddresses = Set(weth9Address, wtrxAddress)
-  val nullAddress = "0x0000000000000000000000000000000000000000"
 
-  private def addressAndValueEvent(name: String): Event = new Event(
-    name,
-    List(
-      TypeReference.makeTypeReference("address", true, false),
-      TypeReference.makeTypeReference("uint256", false, false)
-    ).asInstanceOf[List[TypeReference[_]]].asJava
-  )
+  private def addressAndValueSelector(name: String): String =
+    EventEncoder.encode(
+      new Event(
+        name,
+        List(
+          TypeReference.makeTypeReference("address", true, false),
+          TypeReference.makeTypeReference("uint256", false, false)
+        ).asInstanceOf[List[TypeReference[_]]].asJava
+      )
+    )
 
-  val weth9DepositEvent: Event = addressAndValueEvent("Deposit")
-  val weth9WithdrawalEvent: Event = addressAndValueEvent("Withdrawal")
-  val weth9DepositEventSelector = EventEncoder.encode(weth9DepositEvent)
-  val weth9WithdrawalEventSelector = EventEncoder.encode(weth9WithdrawalEvent)
+  val weth9DepositEventSelector = addressAndValueSelector("Deposit")
+  val weth9WithdrawalEventSelector = addressAndValueSelector("Withdrawal")
 
   // topic0 values getTokenTransfers reads; decodeTransfer keeps the
   // Deposit/Withdrawal ones only for wrappedNativeAddresses.
@@ -58,86 +58,50 @@ object Erc20Decoder {
     hexStrToBytes(weth9WithdrawalEventSelector)
   )
 
-  def decodeTransfer(log: Log): Try[TokenTransfer] = {
-    val topic0Str = bytesToHexStr(log.topic0)
-    try {
-      topic0Str match {
-        case `tokenTransferEventSelector` => {
-          val iparam = tokenTransferEvent.getIndexedParameters()
-          val dparam = tokenTransferEvent.getNonIndexedParameters()
-          val sender = FunctionReturnDecoder
-            .decodeIndexedValue(
-              bytesToHexStrCan(log.topics(1)),
-              iparam.get(0)
-            )
-            .getValue()
-            .asInstanceOf[String]
-          val recipient = FunctionReturnDecoder
-            .decodeIndexedValue(
-              bytesToHexStrCan(log.topics(2)),
-              iparam.get(1)
-            )
-            .getValue()
-            .asInstanceOf[String]
-          val value = BigInt(
-            FunctionReturnDecoder
-              .decode(bytesToHexStrCan(log.data), dparam)
-              .get(0)
-              .getValue()
-              .asInstanceOf[BigInteger]
-          )
-          Success(
-            TokenTransfer(
-              log.blockId,
-              log.transactionIndex,
-              log.logIndex,
-              log.txHash,
-              log.address,
-              sender,
-              recipient,
-              value
-            )
-          )
-        }
-        case `weth9DepositEventSelector` | `weth9WithdrawalEventSelector`
-            if wrappedNativeAddresses.contains(bytesToHexStr(log.address)) => {
-          // Deposit and Withdrawal share the (address indexed, uint256) layout.
-          val event = weth9DepositEvent
-          val party = FunctionReturnDecoder
-            .decodeIndexedValue(
-              bytesToHexStrCan(log.topics(1)),
-              event.getIndexedParameters().get(0)
-            )
-            .getValue()
-            .asInstanceOf[String]
-          val value = BigInt(
-            FunctionReturnDecoder
-              .decode(
-                bytesToHexStrCan(log.data),
-                event.getNonIndexedParameters()
-              )
-              .get(0)
-              .getValue()
-              .asInstanceOf[BigInteger]
-          )
-          val isDeposit = topic0Str == weth9DepositEventSelector
-          Success(
-            TokenTransfer(
-              log.blockId,
-              log.transactionIndex,
-              log.logIndex,
-              log.txHash,
-              log.address,
-              if (isDeposit) nullAddress else party,
-              if (isDeposit) party else nullAddress,
-              value
-            )
-          )
-        }
-        case _ => { Failure(new Exception("Wrong topic0, can't decode")) }
-      }
-    } catch {
-      case e: Throwable => Failure(e)
+  // The null address as an indexed topic: the missing party of a mint or burn.
+  private val nullTopic = new Array[Byte](32)
+
+  private def decodeAddress(topic: Array[Byte]): String =
+    FunctionReturnDecoder
+      .decodeIndexedValue(
+        bytesToHexStrCan(topic),
+        tokenTransferEvent.getIndexedParameters().get(0)
+      )
+      .getValue()
+      .asInstanceOf[String]
+
+  def decodeTransfer(log: Log): Try[TokenTransfer] = Try {
+    val isWrappedNative =
+      wrappedNativeAddresses.contains(bytesToHexStr(log.address))
+    // Transfer(from, to, value), Deposit(dst, wad), Withdrawal(src, wad): all
+    // three end in one uint256, and only the sender/recipient topics differ.
+    val (senderTopic, recipientTopic) = bytesToHexStr(log.topic0) match {
+      case `tokenTransferEventSelector` => (log.topics(1), log.topics(2))
+      case `weth9DepositEventSelector` if isWrappedNative =>
+        (nullTopic, log.topics(1))
+      case `weth9WithdrawalEventSelector` if isWrappedNative =>
+        (log.topics(1), nullTopic)
+      case _ => throw new Exception("Wrong topic0, can't decode")
     }
+    val value = BigInt(
+      FunctionReturnDecoder
+        .decode(
+          bytesToHexStrCan(log.data),
+          tokenTransferEvent.getNonIndexedParameters()
+        )
+        .get(0)
+        .getValue()
+        .asInstanceOf[BigInteger]
+    )
+    TokenTransfer(
+      log.blockId,
+      log.transactionIndex,
+      log.logIndex,
+      log.txHash,
+      log.address,
+      decodeAddress(senderTopic),
+      decodeAddress(recipientTopic),
+      value
+    )
   }
 }

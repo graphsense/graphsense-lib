@@ -46,7 +46,9 @@ from graphsenselib.utils.address import (
     lowercase_uppercase_bech32,
 )
 from graphsenselib.utils.constants import (
+    ERC20_TRANSFER_TOPIC,
     NULL_ADDRESS_ACCOUNT_BYTES,
+    TOKEN_TRANSFER_TOPICS,
     WETH9_DEPOSIT_TOPIC,
     WETH9_WITHDRAWAL_TOPIC,
     WRAPPED_NATIVE_ADDRESSES,
@@ -357,10 +359,27 @@ def check_height_bounds_impossible(
     )
 
 
+_NULL_ADDRESS_HEX = "0x" + NULL_ADDRESS_ACCOUNT_BYTES.hex()
+
+
+def as_token_transfer(log, decoded_log):
+    """Transfer parameters of a decoded token log. A WETH9/WTRX Deposit(dst, wad)
+    is a mint from the null address, a Withdrawal(src, wad) a burn to it, as
+    the transformation books them. abi.py names the Withdrawal amount
+    ``value`` (its first, generic variant), Deposit's ``wad``."""
+    p = decoded_log["parameters"]
+    if log["topic0"] == WETH9_DEPOSIT_TOPIC:
+        return {"from": _NULL_ADDRESS_HEX, "to": p["dst"], "value": p["wad"]}
+    if log["topic0"] == WETH9_WITHDRAWAL_TOPIC:
+        amount = p["wad"] if "wad" in p else p["value"]
+        return {"from": p["src"], "to": _NULL_ADDRESS_HEX, "value": amount}
+    return p
+
+
 def build_token_tx(token_currency, tx, token_tx, log):
-    token_from = token_tx["parameters"].get("from", "decoding error")
-    token_to = token_tx["parameters"].get("to", "decoding error")
-    value = token_tx["parameters"].get("value", "decoding error")
+    token_from = token_tx.get("from", "decoding error")
+    token_to = token_tx.get("to", "decoding error")
+    value = token_tx.get("value", "decoding error")
     return {
         "currency": token_currency,
         "block_id": tx["block_id"],
@@ -3705,91 +3724,47 @@ class Cassandra:
             tx = await self.get_tx(currency, tx_hash)
         return await self.fetch_token_transactions(currency, tx, log_index)
 
-    async def fetch_token_transaction(
-        self, currency, tx, log_index, token_currency=None
-    ):
-        r = await self.fetch_token_transactions(
-            currency, tx, log_index, token_currency=token_currency
-        )
+    async def fetch_token_transaction(self, currency, tx, log_index):
+        r = await self.fetch_token_transactions(currency, tx, log_index)
         if len(r) != 1:
             raise NotFoundException(
                 f"Found {len(r)} logs for token tx {tx['tx_hash']}:{log_index}"
             )
         return r[0]
 
-    async def fetch_token_transactions(
-        self, currency, tx, log_index=None, token_currency=None
-    ):
-        transfer_topic = bytes_from_hex(
-            "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-        )
+    async def fetch_token_transactions(self, currency, tx, log_index=None):
         supported_tokens = {
             v["token_address"]: v
             for v in self.get_token_configuration(currency).values()
         }
-        # The transformation books WETH9/WTRX Deposit/Withdrawal as token
-        # transfers (mint/burn), so address txs can point at those logs too. A
-        # row of another token (token_currency) never does: skip the extra
-        # queries.
-        wrapped_tickers = {
-            v["currency_ticker"].upper()
-            for a, v in supported_tokens.items()
-            if a in WRAPPED_NATIVE_ADDRESSES
-        }
-        topics = [transfer_topic]
-        if wrapped_tickers and (
-            token_currency is None or token_currency.upper() in wrapped_tickers
-        ):
-            topics += [WETH9_DEPOSIT_TOPIC, WETH9_WITHDRAWAL_TOPIC]
-        results = await asyncio.gather(
-            *(
-                self.get_logs_in_block_eth(
-                    currency,
-                    tx["block_id"],
-                    topic=topic,
-                    log_index=log_index,
-                    tx_hash=tx["tx_hash"],
-                )
-                for topic in topics
-            )
+        token_tx_logs = await self.get_logs_in_block_eth(
+            currency,
+            tx["block_id"],
+            topic=TOKEN_TRANSFER_TOPICS,
+            log_index=log_index,
+            tx_hash=tx["tx_hash"],
         )
-
-        logs = [
+        # Deposit/Withdrawal count as token transfers only on WETH9/WTRX.
+        logs_to_decode = [
             tt
-            for r in results
-            for tt in r.current_rows
-            if tt["address"] in supported_tokens and tt["tx_hash"] == tx["tx_hash"]
+            for tt in token_tx_logs.current_rows
+            if tt["address"] in supported_tokens
+            and tt["tx_hash"] == tx["tx_hash"]
+            and (
+                tt["topic0"] == ERC20_TRANSFER_TOPIC
+                or tt["address"] in WRAPPED_NATIVE_ADDRESSES
+            )
         ]
-        decoded_token_txs = decode_logs_db(
-            [tt for tt in logs if tt["topic0"] == transfer_topic]
-        )
-        for log in logs:
-            if (
-                log["address"] in WRAPPED_NATIVE_ADDRESSES
-                and log["topic0"] != transfer_topic
-                # skip malformed rows, as the transformation does
-                and len(log["topics"] or []) >= 2
-                and len(log["data"] or b"") == 32
-            ):
-                party = "0x" + log["topics"][1][-20:].hex()
-                null = "0x" + NULL_ADDRESS_ACCOUNT_BYTES.hex()
-                is_deposit = log["topic0"] == WETH9_DEPOSIT_TOPIC
-                parameters = {
-                    "from": null if is_deposit else party,
-                    "to": party if is_deposit else null,
-                    "value": int.from_bytes(log["data"], "big"),
-                }
-                decoded_token_txs.append(({"parameters": parameters}, log))
-
+        # Rows come back grouped by topic0; return them in log order.
         return sorted(
             (
                 build_token_tx(
                     supported_tokens[log["address"]]["currency_ticker"],
                     tx,
-                    token_tx,
+                    as_token_transfer(log, token_tx),
                     log,
                 )
-                for (token_tx, log) in decoded_token_txs
+                for (token_tx, log) in decode_logs_db(logs_to_decode)
             ),
             key=lambda t: t["token_tx_id"],
         )
@@ -3837,7 +3812,10 @@ class Cassandra:
         query = "SELECT * from log where block_id_group=%s and block_id=%s"
         params = [block_group, block_id]
 
-        if topic is not None:
+        if isinstance(topic, (list, tuple)):
+            query += " and topic0 in %s"
+            params += [ValueSequence(topic)]
+        elif topic is not None:
             query += " and topic0=%s"
             params += [topic]
 
@@ -5113,10 +5091,7 @@ class Cassandra:
 
             if addr_tx["log_index"] is not None:
                 token_tx = await self.fetch_token_transaction(
-                    currency,
-                    full_tx,
-                    addr_tx["log_index"],
-                    token_currency=addr_tx.get("currency"),
+                    currency, full_tx, addr_tx["log_index"]
                 )
 
                 addr_tx["to_address"] = token_tx["to_address"]

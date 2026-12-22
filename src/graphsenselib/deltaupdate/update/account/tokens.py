@@ -6,13 +6,15 @@ from eth_abi import decode
 from eth_utils import function_abi_to_4byte_selector, to_hex
 
 from graphsenselib.utils.constants import (
-    NULL_ADDRESS_ACCOUNT_BYTES,
     WETH9_DEPOSIT_TOPIC,
     WETH9_WITHDRAWAL_TOPIC,
     WRAPPED_NATIVE_ADDRESSES,
 )
 
 logger = logging.getLogger(__name__)
+
+# The null address as an indexed topic: the missing party of a mint or burn.
+NULL_TOPIC = bytes(32)
 
 
 @dataclass
@@ -57,6 +59,11 @@ class ERC20Decoder:
     def get_event_selector(self, event_abi):
         return to_hex(function_abi_to_4byte_selector(event_abi))
 
+    def topic_to_address(self, topic):
+        return bytes.fromhex(
+            self.w3.to_checksum_address(decode(["address"], topic)[0])[2:]
+        )
+
     def log_to_transfer(self, log):
         if "0x" + log.address.hex() in self.supported_tokens["token_address"].values:
             return self.decode_transfer(log)
@@ -81,18 +88,14 @@ class ERC20Decoder:
                 )
 
             try:
-                topic_addresses = [
-                    bytes.fromhex(
-                        self.w3.to_checksum_address(decode(["address"], topic)[0])[2:]
-                    )
-                    for topic in log.topics[1 : 3 if is_transfer else 2]
-                ]
                 if is_transfer:
-                    sender, recipient = topic_addresses
+                    sender_topic, recipient_topic = log.topics[1], log.topics[2]
                 elif log.topics[0] == WETH9_DEPOSIT_TOPIC:
-                    sender, recipient = NULL_ADDRESS_ACCOUNT_BYTES, topic_addresses[0]
+                    sender_topic, recipient_topic = NULL_TOPIC, log.topics[1]
                 else:
-                    sender, recipient = topic_addresses[0], NULL_ADDRESS_ACCOUNT_BYTES
+                    sender_topic, recipient_topic = log.topics[1], NULL_TOPIC
+                sender = self.topic_to_address(sender_topic)
+                recipient = self.topic_to_address(recipient_topic)
                 value = decode(["uint256"], log.data)[0]
                 mask = (
                     self.supported_tokens["token_address"] == "0x" + log.address.hex()

@@ -19,6 +19,15 @@ WETH9_DEPOSIT_TOPIC = bytes.fromhex(
 WETH9_WITHDRAWAL_TOPIC = bytes.fromhex(
     "7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
 )
+ERC20_TRANSFER_TOPIC = bytes.fromhex(
+    "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+)
+# topic0 of every log that can be a token transfer
+TOKEN_TRANSFER_TOPICS = (
+    ERC20_TRANSFER_TOPIC,
+    WETH9_DEPOSIT_TOPIC,
+    WETH9_WITHDRAWAL_TOPIC,
+)
 
 
 def replace_tron_dummy_address_with_valid_null_address(

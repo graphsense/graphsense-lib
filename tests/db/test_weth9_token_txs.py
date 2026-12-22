@@ -81,11 +81,16 @@ def _db(tokens=ETH_TOKENS, logs=LOGS):
         currency, block_id, topic=None, log_index=None, tx_hash=None
     ):
         db.queried_topics.append(topic)
-        rows = [
-            r
-            for r in logs
-            if r["topic0"] == topic and log_index in (None, r["log_index"])
-        ]
+        # Cassandra returns an IN query grouped by clustering key (topic0,
+        # log_index), not in log order.
+        rows = sorted(
+            (
+                r
+                for r in logs
+                if r["topic0"] in topic and log_index in (None, r["log_index"])
+            ),
+            key=lambda r: (r["topic0"], r["log_index"]),
+        )
         return SimpleNamespace(current_rows=rows)
 
     db.get_logs_in_block_eth = get_logs_in_block_eth
@@ -124,21 +129,12 @@ async def test_deposit_withdrawal_topics_of_other_tokens_are_ignored():
             await _db().fetch_token_transaction("eth", TX, log_index)
 
 
-async def test_other_token_row_queries_only_the_transfer_topic():
-    # A USDT row in address_transactions can never be a WETH9 wrap/unwrap, so
-    # resolving it must not cost the two extra log queries.
+async def test_one_log_query_covers_all_token_transfer_topics():
     db = _db()
-    with pytest.raises(NotFoundException):
-        await db.fetch_token_transaction("eth", TX, 1550, token_currency="USDT")
-    assert db.queried_topics == [TRANSFER_TOPIC]
-
-    db = _db()
-    await db.fetch_token_transaction("eth", TX, 1535, token_currency="WETH")
-    assert set(db.queried_topics) == {
-        TRANSFER_TOPIC,
-        WETH9_DEPOSIT_TOPIC,
-        WETH9_WITHDRAWAL_TOPIC,
-    }
+    await db.fetch_token_transaction("eth", TX, 1535)
+    assert db.queried_topics == [
+        (TRANSFER_TOPIC, WETH9_DEPOSIT_TOPIC, WETH9_WITHDRAWAL_TOPIC)
+    ]
 
 
 # WTRX on Tron is a WETH9 clone (same Deposit/Withdrawal topics). Values from
@@ -176,18 +172,10 @@ async def test_wtrx_withdrawal_log_resolves_as_burn_to_null_address():
     # The transformation books WTRX unwraps on Tron as burns, so their
     # address_transactions rows must resolve too, not 404.
     db = _db(TRX_TOKENS, TRX_LOGS)
-    token_tx = await db.fetch_token_transaction("trx", TRX_TX, 4, token_currency="wtrx")
+    token_tx = await db.fetch_token_transaction("trx", TRX_TX, 4)
     assert token_tx["from_address"] == UNWRAPPER
     assert token_tx["to_address"] == NULL_ADDRESS_ACCOUNT_BYTES
     assert token_tx["value"] == SAD
     assert token_tx["currency"] == "WTRX"
     token_txs = await _db(TRX_TOKENS, TRX_LOGS).fetch_token_transactions("trx", TRX_TX)
     assert [t["token_tx_id"] for t in token_txs] == [3, 4]
-
-
-async def test_usdt_row_on_tron_queries_only_the_transfer_topic():
-    # A Tron USDT row can never be a WTRX wrap/unwrap: no extra log queries.
-    db = _db(TRX_TOKENS, TRX_LOGS)
-    with pytest.raises(NotFoundException):
-        await db.fetch_token_transaction("trx", TRX_TX, 4, token_currency="USDT")
-    assert db.queried_topics == [TRANSFER_TOPIC]
