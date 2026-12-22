@@ -5,7 +5,16 @@ import pandas as pd
 from eth_abi import decode
 from eth_utils import function_abi_to_4byte_selector, to_hex
 
+from graphsenselib.utils.constants import (
+    WETH9_DEPOSIT_TOPIC,
+    WETH9_WITHDRAWAL_TOPIC,
+    WRAPPED_NATIVE_ADDRESSES,
+)
+
 logger = logging.getLogger(__name__)
+
+# The null address as an indexed topic: the missing party of a mint or burn.
+NULL_TOPIC = bytes(32)
 
 
 @dataclass
@@ -50,12 +59,26 @@ class ERC20Decoder:
     def get_event_selector(self, event_abi):
         return to_hex(function_abi_to_4byte_selector(event_abi))
 
+    def topic_to_address(self, topic):
+        return bytes.fromhex(
+            self.w3.to_checksum_address(decode(["address"], topic)[0])[2:]
+        )
+
     def log_to_transfer(self, log):
         if "0x" + log.address.hex() in self.supported_tokens["token_address"].values:
             return self.decode_transfer(log)
 
     def decode_transfer(self, log):
-        if "0x" + log.topics[0].hex()[:8] == self.token_transfer_event_selector:
+        is_transfer = (
+            "0x" + log.topics[0].hex()[:8] == self.token_transfer_event_selector
+        )
+        # WETH9 and WTRX wrap and unwrap without a Transfer event: deposit()
+        # emits Deposit(dst, wad), withdraw() emits Withdrawal(src, wad). Read
+        # them as a mint from / burn to the null address (see utils/constants.py).
+        is_wrap_unwrap = log.address in WRAPPED_NATIVE_ADDRESSES and (
+            log.topics[0] in (WETH9_DEPOSIT_TOPIC, WETH9_WITHDRAWAL_TOPIC)
+        )
+        if is_transfer or is_wrap_unwrap:
             if (
                 "0x" + log.address.hex()
                 not in self.supported_tokens["token_address"].values
@@ -65,16 +88,14 @@ class ERC20Decoder:
                 )
 
             try:
-                sender = bytes.fromhex(
-                    self.w3.to_checksum_address(decode(["address"], log.topics[1])[0])[
-                        2:
-                    ]
-                )
-                recipient = bytes.fromhex(
-                    self.w3.to_checksum_address(decode(["address"], log.topics[2])[0])[
-                        2:
-                    ]
-                )
+                if is_transfer:
+                    sender_topic, recipient_topic = log.topics[1], log.topics[2]
+                elif log.topics[0] == WETH9_DEPOSIT_TOPIC:
+                    sender_topic, recipient_topic = NULL_TOPIC, log.topics[1]
+                else:
+                    sender_topic, recipient_topic = log.topics[1], NULL_TOPIC
+                sender = self.topic_to_address(sender_topic)
+                recipient = self.topic_to_address(recipient_topic)
                 value = decode(["uint256"], log.data)[0]
                 mask = (
                     self.supported_tokens["token_address"] == "0x" + log.address.hex()

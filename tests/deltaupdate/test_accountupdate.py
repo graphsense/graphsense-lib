@@ -211,7 +211,9 @@ def test_tokens_detected():
     token_transfers = [tokendecoder.log_to_transfer(log) for log in logs]
     token_transfers = [x for x in token_transfers if x is not None]
 
-    assert len(token_transfers) == 51
+    # 51 Transfer logs plus 31 WETH9 Deposit/Withdrawal logs (wrap/unwrap,
+    # which emit no Transfer but change WETH balances).
+    assert len(token_transfers) == 82
 
 
 def test_token_decoding():

@@ -4,6 +4,31 @@ TRON_DUMMY_REPLACEMENT_ADDRESS = (
 
 NULL_ADDRESS_ACCOUNT_BYTES = b"\x00" * 20
 
+# WETH9 on Ethereum and its clone WTRX on Tron change balances without a
+# Transfer event: deposit() emits Deposit(address indexed dst, uint wad) and
+# withdraw(uint) emits Withdrawal(address indexed src, uint wad). Token
+# accounting reads them as a mint from / burn to the null address, for the
+# contracts in WRAPPED_NATIVE_ADDRESSES only. Must match spark/ Erc20Decoder.
+WETH9_ADDRESS = bytes.fromhex("c02aaa39b223fe8d0a0e5c4f27ead9083c756cc2")
+# WTRX, TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR (EVM form, as Tron logs store it)
+WTRX_ADDRESS = bytes.fromhex("891cdb91d149f23b1a45d9c5ca78a88d0cb44c18")
+WRAPPED_NATIVE_ADDRESSES = frozenset({WETH9_ADDRESS, WTRX_ADDRESS})
+WETH9_DEPOSIT_TOPIC = bytes.fromhex(
+    "e1fffcc4923d04b559f4d29a8bfc6cda04eb5b0d3c460751c2402c5c5cc9109c"
+)
+WETH9_WITHDRAWAL_TOPIC = bytes.fromhex(
+    "7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
+)
+ERC20_TRANSFER_TOPIC = bytes.fromhex(
+    "ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+)
+# topic0 of every log that can be a token transfer
+TOKEN_TRANSFER_TOPICS = (
+    ERC20_TRANSFER_TOPIC,
+    WETH9_DEPOSIT_TOPIC,
+    WETH9_WITHDRAWAL_TOPIC,
+)
+
 
 def replace_tron_dummy_address_with_valid_null_address(
     address: bytes, replace_empty: bool = False

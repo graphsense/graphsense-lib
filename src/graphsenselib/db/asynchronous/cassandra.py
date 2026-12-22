@@ -46,6 +46,12 @@ from graphsenselib.utils.address import (
     lowercase_uppercase_bech32,
 )
 from graphsenselib.utils.constants import (
+    ERC20_TRANSFER_TOPIC,
+    NULL_ADDRESS_ACCOUNT_BYTES,
+    TOKEN_TRANSFER_TOPICS,
+    WETH9_DEPOSIT_TOPIC,
+    WETH9_WITHDRAWAL_TOPIC,
+    WRAPPED_NATIVE_ADDRESSES,
     is_fresh_cluster_id,
     is_representable_entity_id,
     replace_tron_dummy_address_with_valid_null_address,
@@ -353,10 +359,27 @@ def check_height_bounds_impossible(
     )
 
 
+_NULL_ADDRESS_HEX = "0x" + NULL_ADDRESS_ACCOUNT_BYTES.hex()
+
+
+def as_token_transfer(log, decoded_log):
+    """Transfer parameters of a decoded token log. A WETH9/WTRX Deposit(dst, wad)
+    is a mint from the null address, a Withdrawal(src, wad) a burn to it, as
+    the transformation books them. abi.py names the Withdrawal amount
+    ``value`` (its first, generic variant), Deposit's ``wad``."""
+    p = decoded_log["parameters"]
+    if log["topic0"] == WETH9_DEPOSIT_TOPIC:
+        return {"from": _NULL_ADDRESS_HEX, "to": p["dst"], "value": p["wad"]}
+    if log["topic0"] == WETH9_WITHDRAWAL_TOPIC:
+        amount = p["wad"] if "wad" in p else p["value"]
+        return {"from": p["src"], "to": _NULL_ADDRESS_HEX, "value": amount}
+    return p
+
+
 def build_token_tx(token_currency, tx, token_tx, log):
-    token_from = token_tx["parameters"].get("from", "decoding error")
-    token_to = token_tx["parameters"].get("to", "decoding error")
-    value = token_tx["parameters"].get("value", "decoding error")
+    token_from = token_tx.get("from", "decoding error")
+    token_to = token_tx.get("to", "decoding error")
+    value = token_tx.get("value", "decoding error")
     return {
         "currency": token_currency,
         "block_id": tx["block_id"],
@@ -3710,34 +3733,41 @@ class Cassandra:
         return r[0]
 
     async def fetch_token_transactions(self, currency, tx, log_index=None):
-        transfer_topic = bytes_from_hex(
-            "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-        )
-        token_tx_logs = await self.get_logs_in_block_eth(
-            currency,
-            tx["block_id"],
-            topic=transfer_topic,
-            log_index=log_index,
-            tx_hash=tx["tx_hash"],
-        )
         supported_tokens = {
             v["token_address"]: v
             for v in self.get_token_configuration(currency).values()
         }
-
+        token_tx_logs = await self.get_logs_in_block_eth(
+            currency,
+            tx["block_id"],
+            topic=TOKEN_TRANSFER_TOPICS,
+            log_index=log_index,
+            tx_hash=tx["tx_hash"],
+        )
+        # Deposit/Withdrawal count as token transfers only on WETH9/WTRX.
         logs_to_decode = [
             tt
             for tt in token_tx_logs.current_rows
-            if tt["address"] in supported_tokens and tt["tx_hash"] == tx["tx_hash"]
-        ]
-        decoded_token_txs = decode_logs_db(logs_to_decode)
-
-        return [
-            build_token_tx(
-                supported_tokens[log["address"]]["currency_ticker"], tx, token_tx, log
+            if tt["address"] in supported_tokens
+            and tt["tx_hash"] == tx["tx_hash"]
+            and (
+                tt["topic0"] == ERC20_TRANSFER_TOPIC
+                or tt["address"] in WRAPPED_NATIVE_ADDRESSES
             )
-            for (token_tx, log) in decoded_token_txs
         ]
+        # Rows come back grouped by topic0; return them in log order.
+        return sorted(
+            (
+                build_token_tx(
+                    supported_tokens[log["address"]]["currency_ticker"],
+                    tx,
+                    as_token_transfer(log, token_tx),
+                    log,
+                )
+                for (token_tx, log) in decode_logs_db(logs_to_decode)
+            ),
+            key=lambda t: t["token_tx_id"],
+        )
 
     async def fetch_transaction_trace(
         self, currency, tx, trace_index, get_first_trace=False
@@ -3782,7 +3812,10 @@ class Cassandra:
         query = "SELECT * from log where block_id_group=%s and block_id=%s"
         params = [block_group, block_id]
 
-        if topic is not None:
+        if isinstance(topic, (list, tuple)):
+            query += " and topic0 in %s"
+            params += [ValueSequence(topic)]
+        elif topic is not None:
             query += " and topic0=%s"
             params += [topic]
 
