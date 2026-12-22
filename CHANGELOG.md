@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [2.28.1] - 2026-12-22
+
+The tag listing by label ignores case and no longer takes tens of seconds for a label that many tags carry. The API version stays 2.23.0 (no OpenAPI change, no new Python client).
+
+### Web API + Python client
+
+#### Fixed
+- **`GET /tags?label=` ignores case and is fast for very common labels.** The search was case-sensitive while its trigram index is not: for a label that many tags carry in another case (e.g. capitalised), Postgres fetched all of them and dropped them again, which took tens of seconds on a large tagstore, also for a search without hits. It now matches whatever the case, so a lowercase search also returns the capitalised labels (more results than before). No OpenAPI change.
+
 ## [2.28.0] - 2026-12-22
 
 The tag summary names the host of a nested service, tagpacks can go into their own access group, and exchange rates can be finer than one per day. The API version stays 2.23.0 (no OpenAPI change, no new Python client).
