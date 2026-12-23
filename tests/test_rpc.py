@@ -158,6 +158,20 @@ class TestParseBlockJson:
         assert w["address"] == "0xaddr"
         assert w["amount"] == 10
 
+    def test_amsterdam_block_fields_are_accepted(self):
+        """Amsterdam adds two header fields; the parser ignores them."""
+        amsterdam = {
+            **SAMPLE_BLOCK_JSON,
+            "blockAccessListHash": "0xbalhash",
+            "slotNumber": "0x20",
+        }
+        block = parse_block_json(amsterdam)
+        assert block == parse_block_json(SAMPLE_BLOCK_JSON)
+
+    def test_unknown_block_field_is_refused(self):
+        with pytest.raises(ValueError, match="Unknown RPC fields .*notAField"):
+            parse_block_json({**SAMPLE_BLOCK_JSON, "notAField": "0x1"})
+
     def test_pre_london_block(self):
         """Pre-London blocks have no baseFeePerGas."""
         pre_london = {
