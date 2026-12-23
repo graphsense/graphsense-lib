@@ -10,6 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [2.29.1] - 2026-12-23
+
+Replaces 2.29.0, which was built with the wrong package version. No change to the API (2.24.0) or to the Python client.
+
+### Library
+
+#### Fixed
+- **The package version follows the library's `vX.Y.Z` tags only.** A release commit that also carries a `webapi-v*` tag could take its version from that one: 2.29.0 was built as version 2.24.0, so it did not reach PyPI and its image reports the wrong version. Use 2.29.1.
+
 ## [2.29.0] - 2026-12-23
 
 The tag listing by label answers every page fast, for labels of any size and for callers of any access group; it has a new order and refuses labels shorter than three characters. API version 2.24.0. **Upgrading a tagstore needs the steps under "Upgrade" below.**
