@@ -2,7 +2,7 @@ SHELL := /bin/bash
 PROJECT := graphsense-lib
 VENV := venv
 RELEASESEM := 'v2.28.1'
-WEBAPISEM := 'v2.23.0'
+WEBAPISEM := 'v2.24.0'
 # Spark pipeline release track (spark/, tag shape spark-vX.Y.Z). Kept apart
 # from the library track so a jar is only rebuilt and republished when the
 # Scala side actually changes — see VERSIONING.md.

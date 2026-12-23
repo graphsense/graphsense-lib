@@ -204,3 +204,232 @@ async def test_actor_tag_page_positions_are_level_and_id(
     assert levels == sorted(levels, reverse=True)
     assert {t.confidence_level for t, _ in page} == set(levels)
     assert all(t.confidence_level == level for t, (level, _) in page)
+
+
+# --- tags by label: ordered by label, tagpack (key, then id) and tag id -----
+
+# (label, tagpack): labels that match "lblpaging", in several tagpacks of both
+# groups; "lblpaging-b" is in a public and a private tagpack.
+_LABEL_TAGS = [
+    ("lblpaging-c", "lblpaging-public-1"),
+    ("lblpaging-a", "lblpaging-private-1"),
+    ("lblpaging-b", "lblpaging-public-2"),
+    ("lblpaging-b", "lblpaging-private-1"),
+    ("lblpaging-a", "lblpaging-private-1"),
+    ("lblpaging-b", "lblpaging-public-2"),
+    ("lblpaging-c", "lblpaging-private-2"),
+    ("lblpaging-b", "lblpaging-private-1"),
+    ("lblpaging-a", "lblpaging-public-1"),
+    ("lblpaging-c", "lblpaging-public-1"),
+    ("lblpaging-b", "lblpaging-private-2"),
+]
+_LABEL_PACKS = {
+    "lblpaging-public-1": "public",
+    "lblpaging-public-2": "public",
+    "lblpaging-private-1": "private",
+    "lblpaging-private-2": "private",
+}
+
+
+def _tagpack_key(tagpack: str) -> int:
+    """tagpack_key() of init.sql."""
+    import hashlib
+
+    key = int(hashlib.md5(tagpack.encode()).hexdigest()[:8], 16)
+    return key - 2**32 if key >= 2**31 else key
+
+
+def _refresh_label_view(connection):
+    connection.execute(text("REFRESH MATERIALIZED VIEW label_tagpack"))
+
+
+@pytest.fixture
+def labels_with_tags(db_setup):
+    engine = create_engine(db_setup["db_connection_string_psycopg2"])
+    with engine.begin() as c:
+        for pack, group in _LABEL_PACKS.items():
+            c.execute(
+                text(
+                    "INSERT INTO tagpack "
+                    "(id, title, description, creator, acl_group, lastmod) "
+                    "VALUES (:p, :p, '', 'test', :g, now())"
+                ),
+                {"p": pack, "g": group},
+            )
+        for i, (label, pack) in enumerate(_LABEL_TAGS):
+            c.execute(
+                text(
+                    "INSERT INTO tag (label, source, identifier, asset, network, "
+                    "confidence, tag_type, tag_subject, tagpack) VALUES "
+                    "(:l, 's', :i, 'BTC', 'BTC', 'web_crawl', 'mention', "
+                    "'address', :p)"
+                ),
+                {"l": label, "i": f"lbl-addr-{i}", "p": pack},
+            )
+        _refresh_label_view(c)
+    try:
+        yield engine
+    finally:
+        with engine.begin() as c:
+            c.execute(text("DELETE FROM tag WHERE tagpack LIKE 'lblpaging-%'"))
+            c.execute(text("DELETE FROM tagpack WHERE id LIKE 'lblpaging-%'"))
+            _refresh_label_view(c)
+        engine.dispose()
+
+
+def _expected_label_tags(groups, skip_pack=None):
+    visible = [
+        (label, _tagpack_key(pack), pack, i)
+        for i, (label, pack) in enumerate(_LABEL_TAGS)
+        if _LABEL_PACKS[pack] in groups and pack != skip_pack
+    ]
+    return [f"lbl-addr-{i}" for *_, i in sorted(visible)]
+
+
+async def _label_pages_by_keyset(db, groups, page_size, label="lblpaging"):
+    identifiers, after = [], None
+    while True:
+        page = await db.get_label_tag_page(label, page_size, groups, after=after)
+        identifiers += [t.identifier for t, _ in page]
+        if len(page) < page_size:
+            return identifiers
+        after = page[-1][1]
+
+
+def test_tagpack_key_matches_the_database(labels_with_tags):
+    with labels_with_tags.begin() as c:
+        for pack in _LABEL_PACKS:
+            key = c.execute(text("SELECT tagpack_key(:p)"), {"p": pack}).scalar()
+            assert key == _tagpack_key(pack)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("groups", [["public"], ["private"], ["public", "private"]])
+@pytest.mark.parametrize("page_size", [1, 2, 3, 100])
+async def test_label_tags_keyset_pages(
+    labels_with_tags, async_tagstore_db, groups, page_size
+):
+    """Every visible tag once, in the order label, tagpack, tag id, also when
+    a page ends inside a (label, tagpack) pair."""
+    identifiers = await _label_pages_by_keyset(async_tagstore_db, groups, page_size)
+    assert identifiers == _expected_label_tags(groups)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("groups", [["public"], ["public", "private"]])
+@pytest.mark.parametrize("page_size", [1, 4])
+async def test_label_tags_offset_pages_match_the_keyset_order(
+    labels_with_tags, async_tagstore_db, groups, page_size
+):
+    identifiers = []
+    while True:
+        page = await async_tagstore_db.get_tags_by_label(
+            "lblpaging", offset=len(identifiers), page_size=page_size, groups=groups
+        )
+        identifiers += [t.identifier for t in page]
+        if len(page) < page_size:
+            break
+    assert identifiers == _expected_label_tags(groups)
+
+
+@pytest.mark.asyncio
+async def test_label_tag_positions_are_label_tagpack_and_id(
+    labels_with_tags, async_tagstore_db
+):
+    page = await async_tagstore_db.get_label_tag_page("lblpaging", 100, ["public"])
+    for tag, (label, tagpack, tag_id) in page:
+        assert label == tag.label
+        assert _LABEL_PACKS[tagpack] == "public"
+        assert isinstance(tag_id, int)
+
+
+@pytest.mark.asyncio
+async def test_label_tags_match_whatever_the_case_and_no_wildcards(
+    labels_with_tags, async_tagstore_db
+):
+    groups = ["public", "private"]
+    upper = await async_tagstore_db.get_label_tag_page("LBLPaging-A", 100, groups)
+    assert sorted(t.identifier for t, _ in upper) == [
+        "lbl-addr-1",
+        "lbl-addr-4",
+        "lbl-addr-8",
+    ]
+    assert await async_tagstore_db.get_label_tag_page("lblpaging_a", 100, groups) == []
+    assert await async_tagstore_db.get_label_tag_page("lblpaging%a", 100, groups) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page_size", [1, 2, 100])
+async def test_label_tags_skip_pairs_whose_tags_are_gone(
+    labels_with_tags, async_tagstore_db, page_size
+):
+    """Tags removed since the view was refreshed leave (label, tagpack) pairs
+    without tags behind: the listing goes on with the next pair."""
+    gone = "lblpaging-private-1"
+    with labels_with_tags.begin() as c:
+        c.execute(text("DELETE FROM tag WHERE tagpack = :p"), {"p": gone})
+    groups = ["public", "private"]
+    identifiers = await _label_pages_by_keyset(async_tagstore_db, groups, page_size)
+    assert identifiers == _expected_label_tags(groups, skip_pack=gone)
+
+
+@pytest.mark.asyncio
+async def test_label_tags_follow_a_tagpack_that_changed_its_group(
+    labels_with_tags, async_tagstore_db
+):
+    """The view still says public: the tags are checked against the tagpack."""
+    with labels_with_tags.begin() as c:
+        c.execute(
+            text(
+                "UPDATE tagpack SET acl_group = 'private' "
+                "WHERE id = 'lblpaging-public-1'"
+            )
+        )
+    page = await async_tagstore_db.get_label_tag_page("lblpaging", 100, ["public"])
+    assert {t.identifier for t, _ in page} == {"lbl-addr-2", "lbl-addr-5"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("groups", [["public"], ["public", "private"]])
+@pytest.mark.parametrize("page_size", [1, 3, 100])
+async def test_short_labels_list_the_same_tags(
+    labels_with_tags, async_tagstore_db, groups, page_size
+):
+    """A label the trigram index cannot search takes the other way to the
+    matching pairs; order and pages are the same."""
+    identifiers = await _label_pages_by_keyset(
+        async_tagstore_db, groups, page_size, label="g-"
+    )
+    ours = [i for i in identifiers if i.startswith("lbl-addr-")]
+    assert ours == _expected_label_tags(groups)
+
+
+def _label_sql(label, after=None):
+    stmt = q._get_label_tag_page_ids_stmt(label, 10, ["public"], None, after=after)
+    return str(stmt.compile(dialect=postgresql.dialect()))
+
+
+def test_matching_pairs_come_through_the_trigram_index_when_it_can_search():
+    for label in ["abc", "a b1c2 d", "x_y%abc"]:
+        sql = _label_sql(label, after=("a", "p", 7))
+        assert "WITH m AS MATERIALIZED" in sql
+        # the position is applied to the matches, not inside their search
+        matches, rest = sql.split("SELECT v.label", 1)
+        assert "after_label" not in matches and "FROM m WHERE" in rest
+    for label in ["a", "ab", "a b", "ab-cd", "a_b"]:
+        assert "MATERIALIZED" not in _label_sql(label, after=("a", "p", 7))
+
+
+def test_label_tags_are_read_per_label_and_tagpack():
+    sql = str(
+        q._get_label_tag_page_ids_stmt(
+            "x", 10, ["public"], None, after=("a", "p", 7)
+        ).compile(dialect=postgresql.dialect())
+    )
+    # the pairs the caller may see come first, each one's tags from the index
+    assert "FROM label_tagpack" in sql and "LATERAL" in sql
+    assert "tagpack_key(t.tagpack) BETWEEN v.tagpack_key AND v.tagpack_key" in sql
+    assert "ORDER BY tagpack_key(t.tagpack), t.id" in sql
+    # the position is a lower bound the index scans can start from
+    assert "(label, tagpack_key, tagpack) >=" in sql
+    assert "t.id > CASE WHEN" in sql

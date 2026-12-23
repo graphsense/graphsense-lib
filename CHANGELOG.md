@@ -10,6 +10,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [Unreleased]
+
+The tag listing by label answers every page fast, for labels of any size and for callers of any access group; it has a new order and refuses labels shorter than three characters. API version 2.24.0. **Upgrading a tagstore needs the steps under "Upgrade" below.**
+
+### Web API + Python client
+
+#### Changed
+- **`GET /tags?label=` lists the tags ordered by label, tagpack and tag id** (before: by tag id). For callers without a tag limit, `next_page` is an opaque token instead of a page number; a page number still works and continues with a token. Callers bound by `tag_list_max_items` keep page numbers.
+- **`GET /tags?label=` refuses labels shorter than three characters** (422; 400 if only spaces make up the length). Such a search cannot be narrowed down and reads every label.
+
+#### Fixed
+- **`GET /tags?label=` no longer takes seconds when the matching tags are far apart**, or tens of seconds when the caller sees only few of the tags that carry the label. The time for a page no longer depends on how many tags carry the label or on how deep the page is.
+- **Deep pages of `GET /tags/actors/{actor}/tags` stay fast.** A page far into a large actor read all of that confidence level's tags before its position.
+
+### Library
+
+#### Added
+- **Tagstore: view `label_tagpack`, index `tag_label_tagpack_id_idx` and function `tagpack_key`** (`tagstore init`): the labels per tagpack and access group, and the tags of a label per tagpack in id order. `tagstore refresh-views` and `tagpack-tool sync` refresh the view with the others. Until the next refresh a label that is new in a tagpack is missing from the listing by label. While view or index are missing, the listing uses the previous query.
+
+#### Upgrade
+- On a large tagstore create the index before `tagstore init`, which would hold a lock on `tag` while building it: `CREATE INDEX CONCURRENTLY IF NOT EXISTS tag_label_tagpack_id_idx ON tag (label, tagpack_key(tagpack), id);` (after creating `tagpack_key` as in `init.sql`).
+- Grant the REST API's database role `SELECT` on `label_tagpack`.
+- Run the REST API and the tagstore sync on this version together: an older sync does not refresh the view.
+
 ## [2.28.1] - 2026-12-22
 
 The tag listing by label ignores case and no longer takes tens of seconds for a label that many tags carry. The API version stays 2.23.0 (no OpenAPI change, no new Python client).

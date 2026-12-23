@@ -7,7 +7,7 @@ from datetime import timezone
 from enum import IntEnum
 from functools import wraps
 from json import JSONDecodeError
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pydantic import BaseModel, computed_field
 from sqlalchemy import (
@@ -16,6 +16,7 @@ from sqlalchemy import (
     and_,
     asc,
     bindparam,
+    case,
     desc,
     distinct,
     func,
@@ -634,8 +635,13 @@ def _get_private_actor_tag_page_ids_stmt(
     if after is not None:
         level, tag_id = after
         # in the previous page's level only the tags behind it; lower levels
-        # from their start (higher ones are filtered out below)
-        head = head.where(or_(page_confidence.level < level, page_tag.id > tag_id))
+        # from their start (higher ones are filtered out below). As a lower
+        # bound on the id, not an OR with the level: the index scan can then
+        # start behind the position instead of reading the level's tags from
+        # the first one, which grows with the depth of the page.
+        head = head.where(
+            page_tag.id > case((page_confidence.level == level, tag_id), else_=0)
+        )
         offset = None
     if page_size is not None:
         head = head.limit((offset or 0) + page_size)
@@ -764,6 +770,115 @@ def _get_tags_by_label_stmt(
     if network is not None:
         q = q.where(Tag.network == network)
     return q
+
+
+# Position of a tag in the label listing: (label, tagpack id, tag id).
+LabelTagPosition = Tuple[str, str, int]
+
+# Behind every tag id: a (label, tagpack) pair without tags counts as read.
+_MAX_TAG_ID = 2**63 - 1
+
+_LABEL_TAG_PAGE_IDS = """
+{matches}
+SELECT v.label, v.tagpack, head.id
+FROM (
+    SELECT label, tagpack_key, tagpack
+    FROM {pairs}
+    ORDER BY label, tagpack_key, tagpack
+    LIMIT :limit
+) AS v LEFT JOIN LATERAL (
+    SELECT t.id
+    FROM tag AS t
+    WHERE t.label = v.label
+      AND tagpack_key(t.tagpack) BETWEEN v.tagpack_key AND v.tagpack_key
+      AND t.tagpack || '' = v.tagpack
+      {tags_after}
+      {network}
+    ORDER BY tagpack_key(t.tagpack), t.id
+    LIMIT :limit
+) AS head ON true
+ORDER BY v.label, v.tagpack_key, v.tagpack, head.id
+LIMIT :limit
+"""
+
+_LABEL_TAG_PAIRS = """label_tagpack
+    WHERE label ILIKE :pattern ESCAPE '\\'
+      AND acl_group = ANY(:groups)"""
+
+# Three letters or digits in a row: what the trigram index needs to narrow
+# a substring search down. ASCII only, whatever the database locale.
+_TRIGRAM_SEARCHABLE = re.compile(r"[A-Za-z0-9]{3}")
+
+
+def _get_label_tag_page_ids_stmt(
+    label: str,
+    limit: int,
+    groups: List[str],
+    network: Optional[str],
+    after: Optional[LabelTagPosition] = None,
+):
+    """Label, tagpack and id of the next `limit` tags whose label contains
+    `label`, ordered by label, tagpack (by its key, then its id) and tag id.
+
+    Walking the tags in id order and filtering reads every tag in between:
+    seconds when the matches are sparse, more when the caller sees few of
+    them. Instead the label_tagpack view names the (label, tagpack) pairs
+    the caller may see, and tag_label_tagpack_id_idx yields each pair's tags
+    in id order. The cost follows the page size, whatever the number of tags
+    with the label, of labels that match, or of access groups.
+
+    `after` is the position of the previous page's last tag. A pair without
+    tags (removed since the view was refreshed) comes back with a NULL id, so
+    the caller can tell it from the end of the list.
+    """
+    # Escape LIKE wildcards in user input so a bare "%" / "_" cannot turn the
+    # search into a match-everything pattern.
+    escaped = label.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    params: Dict[str, Any] = {"pattern": f"%{escaped}%", "limit": limit}
+    pairs_after = tags_after = network_filter = ""
+    if after is not None:
+        params["after_label"], params["after_tagpack"], after_id = after
+        # behind every tag of the pair: go on with the next pair
+        pair_done = after_id >= _MAX_TAG_ID
+        pairs_after = (
+            f"AND (label, tagpack_key, tagpack) {'>' if pair_done else '>='} "
+            "(:after_label, tagpack_key(:after_tagpack), :after_tagpack)"
+        )
+        if not pair_done:
+            params["after_id"] = after_id
+            # a lower bound on the id, so that the index scan starts behind it
+            tags_after = (
+                "AND t.id > CASE WHEN v.label = :after_label "
+                "AND v.tagpack = :after_tagpack THEN :after_id ELSE 0 END"
+            )
+    if network is not None:
+        params["network"] = network
+        network_filter = "AND t.network = :network"
+    # Which pairs match. Left to itself, Postgres often walks the view in
+    # label order and filters, which reads most of it when the matches sit
+    # far apart. With a label the trigram index can search, fetch all matching
+    # pairs through that index first (a materialized CTE is planned on its
+    # own) and order them afterwards: the cost follows the number of matching
+    # pairs. Shorter labels keep the walk; the trigram index cannot narrow
+    # them down.
+    if _TRIGRAM_SEARCHABLE.search(label):
+        matches = f"WITH m AS MATERIALIZED (SELECT * FROM {_LABEL_TAG_PAIRS})"
+        pairs = f"m WHERE true {pairs_after}"
+    else:
+        matches = ""
+        pairs = f"{_LABEL_TAG_PAIRS} {pairs_after}"
+    # BETWEEN and the key in the ORDER BY of the tags: see
+    # _get_private_actor_tag_page_ids_stmt (keeps Postgres off tag_pkey).
+    # The tagpack itself only tells apart tagpacks that share a key. As
+    # `tagpack || ''` so that it is a plain filter: compared directly, Postgres
+    # combines the index on tag.tagpack with ours in a bitmap and reads every
+    # tag of the pair, instead of the first ones in id order.
+    sql = _LABEL_TAG_PAGE_IDS.format(
+        matches=matches, pairs=pairs, tags_after=tags_after, network=network_filter
+    )
+    return text(sql).bindparams(
+        bindparam("groups", value=groups, type_=ARRAY(String)), **params
+    )
 
 
 def _get_actor_by_id_stmt(actor: str):
@@ -1144,6 +1259,8 @@ class TagstoreDbAsync:
         self._winner_view_state: Dict[bool, tuple] = {}
         # (relations, monotonic time they were read), see get_nested_in
         self._nested_in: Optional[Tuple[Dict[str, List[str]], float]] = None
+        # (label_tagpack view is readable, monotonic time of the check)
+        self._label_view_state: Optional[Tuple[bool, float]] = None
 
     async def _use_winner_view(self, session, fresh: bool) -> bool:
         """Whether the best_cluster_tag_winner view of the regime exists and
@@ -1405,6 +1522,107 @@ class TagstoreDbAsync:
             )
         ).unique()
 
+    async def _use_label_tagpack_view(self, session) -> bool:
+        """Whether the label_tagpack view exists and this connection may read
+        it. Without it (a tagstore not yet migrated, or the view not granted
+        to a read-only account) the label listing walks the tags in id order
+        as before. Checked again after WINNER_VIEW_RECHECK_S."""
+        state = self._label_view_state
+        now = time.monotonic()
+        if state is not None and (state[0] or now - state[1] < WINNER_VIEW_RECHECK_S):
+            return state[0]
+        usable = bool(
+            (
+                await session.exec(
+                    text(
+                        "SELECT coalesce(has_table_privilege("
+                        "to_regclass('label_tagpack')::oid, 'SELECT'), false) "
+                        "AND to_regclass('tag_label_tagpack_id_idx') IS NOT NULL"
+                    )
+                )
+            ).one()[0]
+        )
+        if not usable and state is None:
+            logger.warning(
+                "Materialized view label_tagpack or index "
+                "tag_label_tagpack_id_idx is missing, or the view is not "
+                "readable for this database user: tags are listed by label in "
+                "id order, which is slow on a large tagstore (create them, see "
+                "tagstore/db/init.sql, and GRANT SELECT to the read role)"
+            )
+        self._label_view_state = (usable, now)
+        return usable
+
+    async def _label_tag_positions(
+        self,
+        session,
+        label: str,
+        count: int,
+        groups: List[str],
+        network: Optional[str],
+        after: Optional[LabelTagPosition],
+    ) -> List[LabelTagPosition]:
+        """Positions of the next `count` tags behind `after` (fewer at the end
+        of the list)."""
+        positions: List[LabelTagPosition] = []
+        while len(positions) < count:
+            limit = count - len(positions)
+            rows = (
+                await session.exec(
+                    _get_label_tag_page_ids_stmt(label, limit, groups, network, after)
+                )
+            ).all()
+            positions += [(lbl, pack, i) for lbl, pack, i in rows if i is not None]
+            if len(rows) < limit:
+                break
+            # a pair without tags took a row: go on behind the last one
+            lbl, pack, i = rows[-1]
+            after = (lbl, pack, _MAX_TAG_ID if i is None else i)
+        return positions
+
+    @_inject_session
+    async def get_label_tag_page(
+        self,
+        label: str,
+        page_size: int,
+        groups: List[str],
+        offset: Optional[int] = None,
+        after: Optional[LabelTagPosition] = None,
+        network: Optional[str] = None,
+        session=None,
+    ) -> List[Tuple[TagPublic, Optional[LabelTagPosition]]]:
+        """A page of the tags whose label contains `label` (case ignored),
+        ordered by label, tagpack and tag id, each with its position for
+        keyset paging: pass the last one as `after`.
+
+        On a tagstore without the label_tagpack view the tags come in id
+        order, by `offset` only, and their positions are None."""
+        label = label.strip()
+        if not await self._use_label_tagpack_view(session):
+            if after is not None:
+                raise ValueError("No keyset paging without the label_tagpack view")
+            rows = await self._get_tags_by_label(
+                label, offset, page_size, groups, network=network, session=session
+            )
+            return [(TagPublic.fromDB(t, tp), None) for t, tp in rows]
+
+        skip = (offset or 0) if after is None else 0
+        positions = await self._label_tag_positions(
+            session, label, skip + page_size, groups, network, after
+        )
+        positions = positions[skip:]
+        if not positions:
+            return []
+        rows = (
+            await session.exec(
+                _get_tags_with_joinedloads_by_ids_stmt([i for _, _, i in positions])
+                # the view may lag behind a tagpack whose group has changed
+                .where(TagPack.acl_group.in_(groups))
+            )
+        ).unique()
+        tag_by_id = {t.id: TagPublic.fromDB(t, tp) for t, tp, _c in rows}
+        return [(tag_by_id[p[2]], p) for p in positions if p[2] in tag_by_id]
+
     @_inject_session
     async def get_tags_by_label(
         self,
@@ -1415,10 +1633,17 @@ class TagstoreDbAsync:
         network: Optional[str] = None,
         session=None,
     ) -> List[TagPublic]:
-        results = await self._get_tags_by_label(
-            label.strip(), offset, page_size, groups, network=network, session=session
+        """Tags whose label contains `label`. Without a page size: all of
+        them, in id order."""
+        if page_size is None:
+            results = await self._get_tags_by_label(
+                label.strip(), offset, None, groups, network=network, session=session
+            )
+            return [TagPublic.fromDB(t, tp) for t, tp in results]
+        page = await self.get_label_tag_page(
+            label, page_size, groups, offset=offset, network=network, session=session
         )
-        return [TagPublic.fromDB(t, tp) for t, tp in results]
+        return [t for t, _ in page]
 
     # Cluster
 

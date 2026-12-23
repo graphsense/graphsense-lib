@@ -696,7 +696,7 @@ class TagsApi:
     @validate_call_compat
     def list_address_tags(
         self,
-        label: Annotated[StrictStr, Field(description="The label to search for")],
+        label: Annotated[str, Field(min_length=3, strict=True, description="The label to search for, at least three characters")],
         page: Annotated[Optional[StrictStr], Field(description="Resumption token for retrieving the next page")] = None,
         pagesize: Annotated[Optional[Annotated[int, Field(le=5000, strict=True, ge=1)]], Field(description="Number of items returned in a single page")] = None,
         _request_timeout: Union[
@@ -716,7 +716,7 @@ class TagsApi:
 
         Returns paginated address tags matching the provided label.
 
-        :param label: The label to search for (required)
+        :param label: The label to search for, at least three characters (required)
         :type label: str
         :param page: Resumption token for retrieving the next page
         :type page: str
@@ -772,7 +772,7 @@ class TagsApi:
     @validate_call_compat
     def list_address_tags_with_http_info(
         self,
-        label: Annotated[StrictStr, Field(description="The label to search for")],
+        label: Annotated[str, Field(min_length=3, strict=True, description="The label to search for, at least three characters")],
         page: Annotated[Optional[StrictStr], Field(description="Resumption token for retrieving the next page")] = None,
         pagesize: Annotated[Optional[Annotated[int, Field(le=5000, strict=True, ge=1)]], Field(description="Number of items returned in a single page")] = None,
         _request_timeout: Union[
@@ -792,7 +792,7 @@ class TagsApi:
 
         Returns paginated address tags matching the provided label.
 
-        :param label: The label to search for (required)
+        :param label: The label to search for, at least three characters (required)
         :type label: str
         :param page: Resumption token for retrieving the next page
         :type page: str
@@ -848,7 +848,7 @@ class TagsApi:
     @validate_call_compat
     def list_address_tags_without_preload_content(
         self,
-        label: Annotated[StrictStr, Field(description="The label to search for")],
+        label: Annotated[str, Field(min_length=3, strict=True, description="The label to search for, at least three characters")],
         page: Annotated[Optional[StrictStr], Field(description="Resumption token for retrieving the next page")] = None,
         pagesize: Annotated[Optional[Annotated[int, Field(le=5000, strict=True, ge=1)]], Field(description="Number of items returned in a single page")] = None,
         _request_timeout: Union[
@@ -868,7 +868,7 @@ class TagsApi:
 
         Returns paginated address tags matching the provided label.
 
-        :param label: The label to search for (required)
+        :param label: The label to search for, at least three characters (required)
         :type label: str
         :param page: Resumption token for retrieving the next page
         :type page: str

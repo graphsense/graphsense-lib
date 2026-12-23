@@ -29,7 +29,9 @@ async def get_actor_tags(ctx, actor, page=None, pagesize=None, max_items=None):
 
 
 async def list_address_tags(ctx, label, page=None, pagesize=None, max_items=None):
-    page = parse_page_int_optional(page)
+    # a page number goes on as int, anything else is a keyset token
+    if not (isinstance(page, str) and not page.isdigit()):
+        page = parse_page_int_optional(page)
 
     pydantic_result = await ctx.services.tags_service.list_address_tags_by_label(
         label, ctx.tagstore_groups, page, pagesize, max_items=max_items

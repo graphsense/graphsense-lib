@@ -756,8 +756,8 @@ class TagStore(object):
     def refresh_db(self):
         # self.cursor.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY label")
         self.cursor.execute("REFRESH MATERIALIZED VIEW CONCURRENTLY statistics")
-        for mv in _CLUSTER_MVS + ("label_search",):
-            # The *_v2 relations and label_search only appear once `tagstore
+        for mv in _CLUSTER_MVS + ("label_search", "label_tagpack"):
+            # The *_v2 relations, label_search and label_tagpack only appear once `tagstore
             # init` has run against this store; a not-yet-migrated tagstore
             # simply has nothing to refresh for that regime/view.
             self.cursor.execute("SELECT to_regclass(%s)", (mv,))

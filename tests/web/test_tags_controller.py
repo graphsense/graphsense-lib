@@ -160,3 +160,9 @@ def test_list_concepts(client):
 def test_list_taxonomies(client):
     result = get_json(client, "/tags/taxonomies")
     assert len(result) == 5
+
+
+def test_list_address_tags_refuses_short_labels(client):
+    request_with_status(client, "/tags?label={label}", 422, label="ab")
+    # spaces do not count
+    request_with_status(client, "/tags?label={label}", 400, label="ab ")

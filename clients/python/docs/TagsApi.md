@@ -214,7 +214,7 @@ configuration.api_key['api_key'] = os.environ["API_KEY"]
 with graphsense.ApiClient(configuration) as api_client:
     # Create an instance of the API class
     api_instance = graphsense.TagsApi(api_client)
-    label = 'cimedy' # str | The label to search for
+    label = 'cimedy' # str | The label to search for, at least three characters
     page = None # str | Resumption token for retrieving the next page (optional)
     pagesize = 10 # int | Number of items returned in a single page (optional)
 
@@ -234,7 +234,7 @@ with graphsense.ApiClient(configuration) as api_client:
 
 Name | Type | Description  | Notes
 ------------- | ------------- | ------------- | -------------
- **label** | **str**| The label to search for | 
+ **label** | **str**| The label to search for, at least three characters | 
  **page** | **str**| Resumption token for retrieving the next page | [optional] 
  **pagesize** | **int**| Number of items returned in a single page | [optional] 
 

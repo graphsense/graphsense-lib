@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import json
 import logging
 import re
 import time
@@ -72,6 +73,14 @@ class TagstoreProtocol(Protocol):
         offset: Optional[int] = None,
         after: Optional[Tuple[int, int]] = None,
     ) -> List[Tuple[Any, Tuple[int, int]]]: ...
+    async def get_label_tag_page(
+        self,
+        label: str,
+        page_size: int,
+        groups: List[str],
+        offset: Optional[int] = None,
+        after: Optional[Tuple[str, str, int]] = None,
+    ) -> List[Tuple[Any, Optional[Tuple[str, str, int]]]]: ...
     async def get_taxonomies(
         self, taxonomies: Optional[Any] = None
     ) -> List[Tuple[Any, Any]]: ...
@@ -165,6 +174,38 @@ def parse_tag_keyset_token(token: str) -> Tuple[int, int]:
     if not m:
         raise BadUserInputException("Invalid page")
     return int(m.group(1)), int(m.group(2))
+
+
+# Shortest label the tag listing by label searches for.
+MIN_LABEL_SEARCH_LENGTH = 3
+
+
+def label_keyset_token(position: Tuple[str, str, int]) -> str:
+    """next_page token of the tag listing by label: where the next page
+    continues, after the last tag's (label, tagpack id, tag id). Opaque like
+    the actor one; "l1" names the format."""
+    raw = json.dumps(["l1", *position], separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def parse_label_keyset_token(token: str) -> Tuple[str, str, int]:
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode()
+        parsed = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        raise BadUserInputException("Invalid page")
+    if not (isinstance(parsed, list) and len(parsed) == 4 and parsed[0] == "l1"):
+        raise BadUserInputException("Invalid page")
+    _, label, tagpack, tag_id = parsed
+    if not (
+        isinstance(label, str)
+        and isinstance(tagpack, str)
+        and isinstance(tag_id, int)
+        and not isinstance(tag_id, bool)
+        and 0 <= tag_id < 2**63
+    ):
+        raise BadUserInputException("Invalid page")
+    return label, tagpack, tag_id
 
 
 class TagsService:
@@ -794,26 +835,60 @@ class TagsService:
         self,
         label: str,
         tagstore_groups: List[str],
-        page: Optional[int] = None,
+        page: Union[int, str, None] = None,
         pagesize: Optional[int] = None,
         max_items: Optional[int] = None,
     ) -> AddressTagResult:
+        """A page of the tags whose label contains `label`, ordered by label,
+        tagpack and tag id.
+
+        Paged like the actor tags: callers bound by max_items page by number
+        within the first max_items tags, everyone else gets keyset tokens as
+        next_page (a page number still works and continues with a token).
+
+        Labels shorter than MIN_LABEL_SEARCH_LENGTH are refused: nothing
+        narrows such a search down, it reads every label there is.
+        """
+        if len(label.strip()) < MIN_LABEL_SEARCH_LENGTH:
+            raise BadUserInputException(
+                f"label needs at least {MIN_LABEL_SEARCH_LENGTH} characters"
+            )
         pagesize = tag_list_pagesize(pagesize)
-        page = page or 0
-        offset = page * pagesize
+        after, offset = None, 0
+        if isinstance(page, str):
+            if max_items is not None:
+                raise BadUserInputException(
+                    f"Invalid page: only the first {max_items} tags can be paged"
+                )
+            after = parse_label_keyset_token(page)
+        else:
+            offset = (page or 0) * pagesize
         fetch = self._tag_list_window(offset, pagesize, max_items)
 
-        tags = await self.tagstore.get_tags_by_label(
-            label,
-            offset=offset,
-            page_size=fetch + 1,  # one more, to know whether there is a next page
-            groups=tagstore_groups,
-        )
-        has_more = len(tags) > fetch
-        tags = tags[:fetch]
-        within = max_items is None or offset + pagesize < max_items
-        next_page = str(page + 1) if has_more and within else None
+        try:
+            rows = await self.tagstore.get_label_tag_page(
+                label,
+                fetch + 1,  # one more, to know whether there is a next page
+                tagstore_groups,
+                offset=offset if after is None else None,
+                after=after,
+            )
+        except ValueError:
+            # a token on a tagstore that cannot page by position
+            raise BadUserInputException("Invalid page")
+        has_more = len(rows) > fetch
+        rows = rows[:fetch]
 
+        if not has_more or not rows:
+            next_page = None
+        elif max_items is not None or rows[-1][1] is None:
+            # by number: a limited caller, or a tagstore without positions
+            within = max_items is None or offset + pagesize < max_items
+            next_page = str((page or 0) + 1) if within else None
+        else:
+            next_page = label_keyset_token(rows[-1][1])
+
+        tags = [t for t, _ in rows]
         tag_entities = await self._get_entities_dict(self.db, tags)
         return AddressTagResult(
             next_page=next_page,

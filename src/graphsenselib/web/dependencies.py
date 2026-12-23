@@ -50,6 +50,16 @@ class MockTagstoreDb:
     ) -> list[Any]:
         return []
 
+    async def get_label_tag_page(
+        self,
+        label: str,
+        page_size: int,
+        groups: list[str],
+        offset: Optional[int] = None,
+        after: Optional[Any] = None,
+    ) -> list[Any]:
+        return []
+
     async def get_taxonomies(self, include: Optional[set[Taxonomies]] = None) -> Any:
         include = include or set(Taxonomies)
         return TaxonomiesPublic(

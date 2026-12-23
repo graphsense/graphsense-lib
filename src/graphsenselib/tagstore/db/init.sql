@@ -166,6 +166,32 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS label_search AS
 CREATE UNIQUE INDEX IF NOT EXISTS label_search_pk ON label_search (label, acl_group);
 CREATE INDEX IF NOT EXISTS label_search_trgm_gist_idx ON label_search USING gist (label gist_trgm_ops);
 
+-- Behind the tag listing by label (GET /tags?label=): which tagpacks carry a
+-- label, with the tagpack's access group. The listing picks the pairs a caller
+-- may see and reads each pair's tags from tag_label_tagpack_id_idx, so it never
+-- reads a tag only to find that the caller may not see it.
+--
+-- tagpack_key shortens the tagpack id to four bytes for that index (the ids
+-- are long, the index has an entry per tag). Its result must never change:
+-- the index and the view store it. md5, not hashtext: the latter may differ
+-- between major versions.
+CREATE OR REPLACE FUNCTION tagpack_key(text) RETURNS integer
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$ SELECT ('x' || left(md5($1), 8))::bit(32)::integer $$;
+
+-- On a tagstore that already holds many tags, create this index with
+-- CREATE INDEX CONCURRENTLY before running this file: the statement below
+-- blocks writes to tag while it builds.
+CREATE INDEX IF NOT EXISTS tag_label_tagpack_id_idx ON tag (label, tagpack_key(tagpack), id);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS label_tagpack AS
+    SELECT DISTINCT t.label, tagpack_key(t.tagpack) AS tagpack_key, t.tagpack, tp.acl_group
+    FROM tag t, tagpack tp
+    WHERE t.tagpack = tp.id;
+
+CREATE UNIQUE INDEX IF NOT EXISTS label_tagpack_pk ON label_tagpack (label, tagpack_key, tagpack);
+CREATE INDEX IF NOT EXISTS label_tagpack_trgm_idx ON label_tagpack USING GIN (label gin_trgm_ops);
+
 -- # FRESH CLUSTERING (v2) MATERIALIZED VIEWS
 --
 -- Parallel copies of the cluster-tag rollups, keyed on the canonical fresh

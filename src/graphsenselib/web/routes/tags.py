@@ -5,6 +5,9 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Path, Query, Request
 from pydantic import BaseModel, Field
 
+from graphsenselib.db.asynchronous.services.tags_service import (
+    MIN_LABEL_SEARCH_LENGTH,
+)
 from graphsenselib.web.service import ServiceContext
 from graphsenselib.web.models import (
     Actor,
@@ -63,7 +66,12 @@ class UserReportedTag(BaseModel):
 )
 async def list_address_tags(
     request: Request,
-    label: str = Query(..., description="The label to search for", examples=["cimedy"]),
+    label: str = Query(
+        ...,
+        description="The label to search for, at least three characters",
+        min_length=MIN_LABEL_SEARCH_LENGTH,
+        examples=["cimedy"],
+    ),
     page: PageQuery = None,
     pagesize: PagesizeQuery = None,
     ctx: ServiceContext = Depends(get_ctx),
