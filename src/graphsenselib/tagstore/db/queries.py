@@ -785,7 +785,7 @@ FROM (
     SELECT label, tagpack_key, tagpack
     FROM {pairs}
     ORDER BY label, tagpack_key, tagpack
-    LIMIT :limit
+    LIMIT :pair_limit
 ) AS v LEFT JOIN LATERAL (
     SELECT t.id
     FROM tag AS t
@@ -797,6 +797,7 @@ FROM (
     ORDER BY tagpack_key(t.tagpack), t.id
     LIMIT :limit
 ) AS head ON true
+{skip_read_pair}
 ORDER BY v.label, v.tagpack_key, v.tagpack, head.id
 LIMIT :limit
 """
@@ -834,8 +835,12 @@ def _get_label_tag_page_ids_stmt(
     # Escape LIKE wildcards in user input so a bare "%" / "_" cannot turn the
     # search into a match-everything pattern.
     escaped = label.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    params: Dict[str, Any] = {"pattern": f"%{escaped}%", "limit": limit}
-    pairs_after = tags_after = network_filter = ""
+    params: Dict[str, Any] = {
+        "pattern": f"%{escaped}%",
+        "limit": limit,
+        "pair_limit": limit,
+    }
+    pairs_after = tags_after = network_filter = skip_read_pair = ""
     if after is not None:
         params["after_label"], params["after_tagpack"], after_id = after
         # behind every tag of the pair: go on with the next pair
@@ -851,6 +856,15 @@ def _get_label_tag_page_ids_stmt(
                 "AND t.id > CASE WHEN v.label = :after_label "
                 "AND v.tagpack = :after_tagpack THEN :after_id ELSE 0 END"
             )
+            # The position is often the last tag of its pair (always, where
+            # every pair has one tag). That pair then has no row to give and
+            # must not pass for a pair without tags, which costs the caller
+            # another statement: leave it out, and read one pair more.
+            skip_read_pair = (
+                "WHERE NOT (head.id IS NULL AND v.label = :after_label "
+                "AND v.tagpack = :after_tagpack)"
+            )
+            params["pair_limit"] = limit + 1
     if network is not None:
         params["network"] = network
         network_filter = "AND t.network = :network"
@@ -874,7 +888,11 @@ def _get_label_tag_page_ids_stmt(
     # combines the index on tag.tagpack with ours in a bitmap and reads every
     # tag of the pair, instead of the first ones in id order.
     sql = _LABEL_TAG_PAGE_IDS.format(
-        matches=matches, pairs=pairs, tags_after=tags_after, network=network_filter
+        matches=matches,
+        pairs=pairs,
+        tags_after=tags_after,
+        network=network_filter,
+        skip_read_pair=skip_read_pair,
     )
     return text(sql).bindparams(
         bindparam("groups", value=groups, type_=ARRAY(String)), **params

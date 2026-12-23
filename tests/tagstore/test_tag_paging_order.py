@@ -404,6 +404,33 @@ async def test_short_labels_list_the_same_tags(
     assert ours == _expected_label_tags(groups)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label", ["lblpaging", "g-"])
+@pytest.mark.parametrize("page_size", [1, 2, 3])
+async def test_a_label_page_takes_one_statement(
+    labels_with_tags, async_tagstore_db, monkeypatch, label, page_size
+):
+    """Also when the previous page ended with the last tag of its pair."""
+    statements = []
+    build = q._get_label_tag_page_ids_stmt
+
+    def counting(*args, **kwargs):
+        statements.append(args)
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(q, "_get_label_tag_page_ids_stmt", counting)
+    groups, after, pages = ["public", "private"], None, 0
+    while True:
+        page = await async_tagstore_db.get_label_tag_page(
+            label, page_size, groups, after=after
+        )
+        pages += 1
+        if len(page) < page_size:
+            break
+        after = page[-1][1]
+    assert len(statements) == pages
+
+
 def _label_sql(label, after=None):
     stmt = q._get_label_tag_page_ids_stmt(label, 10, ["public"], None, after=after)
     return str(stmt.compile(dialect=postgresql.dialect()))
