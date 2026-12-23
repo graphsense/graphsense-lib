@@ -1,0 +1,346 @@
+interactions:
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+    method: GET
+    uri: https://graphsense.github.io/DW-VA-Taxonomy/assets/data/entities.csv
+  response:
+    body:
+      string: "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301
+        Moved Permanently</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+    headers:
+      Accept-Ranges:
+      - bytes
+      Age:
+      - '0'
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '162'
+      Content-Type:
+      - text/html
+      Date:
+      - Wed, 23 Dec 2026 14:59:00 GMT
+      Location:
+      - http://graphsense.org/DW-VA-Taxonomy/assets/data/entities.csv
+      Server:
+      - GitHub.com
+      Vary:
+      - Accept-Encoding
+      Via:
+      - 1.1 varnish
+      X-Cache:
+      - MISS
+      X-Cache-Hits:
+      - '0'
+      X-Fastly-Request-ID:
+      - b56a7f0b9cf2bd391c969f70d586858914418d65
+      X-GitHub-Request-Id:
+      - C72C:1E00D3:20DFFD:279599:6B2BE1B4
+      X-Served-By:
+      - cache-vie6380-VIE
+      X-Timer:
+      - S1798037940.179174,VS0,VE130
+      x-github-edge-region:
+      - switzerlandnorth
+    status:
+      code: 301
+      message: Moved Permanently
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+    method: GET
+    uri: http://graphsense.org/DW-VA-Taxonomy/assets/data/entities.csv
+  response:
+    body:
+      string: "id,uri,label,description\r\nentity,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#entity,Entity,An
+        actor is anything playing an active role in Darknets or Cryptoasset ecosystems.
+        This subsumes individuals and organizations as well as automated services
+        fulfilling a certain function in such environments.\r\norganization,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#organization,Organization,\"An
+        organization represents some social institution, such as public services or
+        companies.\"\r\nuser,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#user,User,A
+        user is a person who utilizes Darknet or Cryptoasset infrastructures and /
+        or offered services.\r\nitem,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#item,Digital
+        Item,An intangible asset or piece of media that doesn't have physical form
+        or substance and can be sold or shared online.\r\nservice,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#service,Service,A
+        service refers to some software functionality or a set of software functionalities
+        that can be used by different actors for difffent purposes.\r\nvictim,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#victim,Victim,\"Someone
+        or something that has been hurt, damaged, or killed or has suffered, either
+        because of the actions of someone or something else, or because of illness
+        or chance.\"\r\nperpetrator,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#perpetrator,Perpetrator,Someone
+        who has committed a crime or a violent or harmful act.\r\ndonation,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#donation,Donation,Someone
+        or something receiving donations in cryptoassets.\r\nexchange,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#exchange,Exchange,\"A
+        centralized cryptocurrency exchange (CEX) is a business that allows customers
+        to trade cryptocurrencies or digital currencies for other assets, such as
+        conventional fiat money or other digital currencies.\"\r\nwallet_service,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#wallet_service,Wallet
+        Service,A wallet service is a software or web service that custodizes and
+        utilizes cryptoasset keys on behalf of their users.\r\nescrow_wallet,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#escrow_wallet,Escrow
+        Wallet,An escrow service is a mediator service that keeps the money for a
+        transaction in safekeeping until the coins are handed over.\r\nico_wallet,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#ico_wallet,ICO
+        Wallet,A wallet that has been used for Initial Coin Offerings (ICOs).\r\ncold_wallet,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#cold_wallet,Cold
+        Wallet,A wallet that is not connected to the Internet and controlled by some
+        user.\r\nfilesharing,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#filesharing,File
+        Sharing,\"A file sharing service provides access to digital media, such as
+        computer programs, multimedia (audio, images and video), documents or electronic
+        books.\"\r\nindex,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#index,Index,An
+        index refers the contents of other websites in the Dark- or Clearnet.\r\nmarket,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#market,Market,\"A
+        market, or marketplace, is an online location where users purchase and sale
+        \ legitimate or illegitimate goods and services.\"\r\nmessaging_service,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#messaging_service,Messaging
+        Service,A messaging service is a type of online chat that offers real-time
+        transmission of messages over the Internet.\r\nmixing_service,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#mixing_service,Mixing
+        Service,\"A tumbler or mixing service is a service offered to mix potentially
+        identifiable or 'tainted' cryptoasset funds with others, so as to obscure
+        the trail back to the fund's original source. Tumblers have arisen to improve
+        the anonymity of cryptocurrencies, usually bitcoin (hence Bitcoin mixer),
+        since the currencies provide a public ledger of all transactions.\"\r\ncoinjoin,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#coinjoin,CoinJoin,\"CoinJoin
+        is an anonymization strategy that protects the privacy of Bitcoin users when
+        they conduct transactions with each other, obscuring the sources and destinations
+        of BTC used in transactions.\"\r\nminer,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#miner,Miner,A
+        service that processes and verifies transactions for various forms of cryptoassets
+        and creates blocks to be added to the blockchain digital ledger.\r\nmining_service,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#mining_service,Mining
+        as a Service,A software and computing infrastructure that allows mining of
+        cryptoassets in the cloud\r\ngambling,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#gambling,Gambling
+        Service,\"A gambling service support the wagering of money or something of
+        value (e.g., tokens) on an event with an uncertain outcome, with the primary
+        intent of winning money or material goods.\"\r\nsearch_engine,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#search_engine,Search
+        Engine,\"A web search engine or Internet search engine is a software system
+        that is designed to carry out web search (Internet search), which means to
+        search the World Wide Web in a systematic way for particular information specified
+        in a textual web search query. The search results are generally presented
+        in a line of results, often referred to as search engine results pages (SERPs).
+        The information may be a mix of links to web pages, images, videos, infographics,
+        articles, research papers, and other types of files.\"\r\nshop,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#shop,Shop,A
+        shop allows consumers to directly buy goods or services from a seller over
+        the Internet using a web browser.\r\nfaucet,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#faucet,Faucet,A
+        faucet can be defined as a reward system from which small amounts of coins
+        can be rewarded\r\npayment_processor,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#payment_processor,Payment
+        Processor,A platform for online transactions that serves as a gateway and
+        helps companies accept payments in cryptocurrencies\r\natm,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#atm,Cryptoasset
+        ATM,A physical kiosk that allows users to exchange cryptoassets and fiat currencies.\r\nhosting,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#hosting,Hosting
+        Service Provider,A hosting service provider (HSP) is an IT service company
+        or partner that provides remote IT resources and/or services\r\nvpn,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#vpn,VPN
+        Service Provider,A virtual private network (VPN) service provides a proxy
+        server to help users bypass Internet censorship such as geoblocking and users
+        who want to protect their communications against data profiling or MitM attacks
+        on hostile networks.\r\ndefi,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#defi,DeFi
+        Protocol,A program offering financial services in the form of smart contracts.\r\ndefi_lending,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#defi_lending,Lending
+        Protocol,A DeFi protocol that lets users lend and borrow cryptoassets without
+        having to go through a centralized intermediary\r\ndefi_dex,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#defi_dex,Decentralized
+        Exchange (DEX),A type of cryptocurrency exchange which allows for direct peer-to-peer
+        cryptocurrency transactions to take place online securely and without the
+        need for an intermediary.\r\ndefi_derivative,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#defi_derivative,Derivative,A
+        contract between two or more parties whose value is based on an agreed-upon
+        underlying financial (crypto)asset.\r\ncollectible,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/entities#collectible,Collectible,A
+        collectible refers to an item that is worth far more than it was originally
+        sold for because of its rarity and/or popularity.\r\n"
+    headers:
+      Accept-Ranges:
+      - bytes
+      Access-Control-Allow-Origin:
+      - '*'
+      Age:
+      - '0'
+      Cache-Control:
+      - max-age=600
+      Connection:
+      - keep-alive
+      Content-Type:
+      - text/csv; charset=utf-8
+      Date:
+      - Wed, 23 Dec 2026 14:59:02 GMT
+      ETag:
+      - W/"63ea1b85-201d"
+      Last-Modified:
+      - Mon, 13 Feb 2023 11:14:13 GMT
+      Server:
+      - GitHub.com
+      Vary:
+      - Accept-Encoding
+      Via:
+      - 1.1 varnish
+      X-Cache:
+      - HIT
+      X-Cache-Hits:
+      - '0'
+      X-Fastly-Request-ID:
+      - 25d9e8351d06167f33fdfd249a068433e7993346
+      X-GitHub-Request-Id:
+      - FB68:63AA3:1DD7CD:2420A1:6B2BC063
+      X-Served-By:
+      - cache-vie6339-VIE
+      X-Timer:
+      - S1798037943.734307,VS0,VE150
+      content-length:
+      - '8221'
+      expires:
+      - Wed, 23 Dec 2026 12:46:51 GMT
+      x-github-edge-region:
+      - switzerlandnorth
+      x-proxy-cache:
+      - MISS
+    status:
+      code: 200
+      message: OK
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+    method: GET
+    uri: https://graphsense.github.io/DW-VA-Taxonomy/assets/data/abuses.csv
+  response:
+    body:
+      string: "<html>\r\n<head><title>301 Moved Permanently</title></head>\r\n<body>\r\n<center><h1>301
+        Moved Permanently</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>\r\n"
+    headers:
+      Accept-Ranges:
+      - bytes
+      Age:
+      - '0'
+      Connection:
+      - keep-alive
+      Content-Length:
+      - '162'
+      Content-Type:
+      - text/html
+      Date:
+      - Wed, 23 Dec 2026 14:59:03 GMT
+      Location:
+      - http://graphsense.org/DW-VA-Taxonomy/assets/data/abuses.csv
+      Server:
+      - GitHub.com
+      Vary:
+      - Accept-Encoding
+      Via:
+      - 1.1 varnish
+      X-Cache:
+      - MISS
+      X-Cache-Hits:
+      - '0'
+      X-Fastly-Request-ID:
+      - b4340bcba01a5fa3652798faf213c3d52a8cd595
+      X-GitHub-Request-Id:
+      - A348:3B9E53:2026F1:26DCC7:6B2BE1B6
+      X-Served-By:
+      - cache-vie6323-VIE
+      X-Timer:
+      - S1798037943.947291,VS0,VE139
+      x-github-edge-region:
+      - switzerlandnorth
+    status:
+      code: 301
+      message: Moved Permanently
+- request:
+    body: null
+    headers:
+      Accept:
+      - '*/*'
+      Accept-Encoding:
+      - gzip, deflate
+      Connection:
+      - keep-alive
+    method: GET
+    uri: http://graphsense.org/DW-VA-Taxonomy/assets/data/abuses.csv
+  response:
+    body:
+      string: "id,uri,label,description\r\nscam,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#scam,Scam,Scam
+        denotes a fraudulent or deceptive act or operation.\r\nextortion,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#extortion,Extortion,Extortion
+        denotes the act or practice of extorting especially money or other property.\r\nsextortion,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#sextortion,Sextortion,\"Sextortion
+        refers to the broad category of sexual exploitation in which abuse of power
+        is the means of coercion, as well as to the category of sexual exploitation
+        in which threatened release of sexual images or information is the means of
+        coercion.\"\r\nphishing,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#phishing,Phishing,\"Phishing
+        is the fraudulent attempt to obtain sensitive information such as usernames,
+        passwords and credit card details by disguising oneself as a trustworthy entity
+        in an electronic communication.\"\r\nservice_hack,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#service_hack,Service
+        Hack,A service hack denotes the digital intrusion into a service with the
+        goal to steal funds.\r\nransomware,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#ransomware,Ransomware,Ransomware
+        is a type of malware from cryptovirology that threatens to publish the victim's
+        data or perpetually block access to it unless a ransom is paid.\r\ninvestment_fraud,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#investment_fraud,Investment
+        Fraud,\"Investment fraud involves the illegal sale or purported sale of financial
+        instruments. The typical investment fraud schemes are characterized by offers
+        of low- or no-risk investments, guaranteed returns, overly-consistent returns,
+        complex strategies, or unregistered securities.\"\r\nponzi_scheme,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#ponzi_scheme,Ponzi
+        Scheme,\"Ponzi schemes promise high financial returns or dividends not available
+        through traditional investments. Instead of investing the funds of victims,
+        however, the con artist pays dividends to initial investors using the funds
+        of subsequent investors. The scheme generally falls apart when the operator
+        flees with all of the proceeds or when a sufficient number of new investors
+        cannot be found to allow the continued payment of dividends.\"\r\npyramid_scheme,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#pyramid_scheme,Pyramid
+        Scheme,\"As in Ponzi schemes, the money collected from newer victims of pyramid
+        schemes is paid to earlier victims to provide a veneer of legitimacy. In pyramid
+        schemes, however, the victims themselves are induced to recruit further victims
+        through the payment of recruitment commissions.\"\r\nsanction,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#sanction,Sanction
+        List,An entry appears on a sanction list published by governments and international
+        authorities to combat illegal activities.\r\nextremism,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#extremism,Violent
+        Extremism,\"Serially or systematically dehumanize others, frequently express
+        hate speech towards opponents, perform selective/ individual acts of violence,
+        actively separate targets from society, active discrimination.\"\r\nterrorism,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#terrorism,Terrorism,\"Endorse,
+        promote, or enact physical violence towards out-, in-group or infrastructure.\"\r\ndark_web,https://graphsense.github.io/DW-VA-Taxonomy/taxonomies/abuses#dark_web,Dark
+        web,\"Illegal Web content or service offerings exposed via darknets overlay
+        networks, which are only through networks such as Tor.\"\r\n"
+    headers:
+      Accept-Ranges:
+      - bytes
+      Access-Control-Allow-Origin:
+      - '*'
+      Age:
+      - '0'
+      Cache-Control:
+      - max-age=600
+      Connection:
+      - keep-alive
+      Content-Type:
+      - text/csv; charset=utf-8
+      Date:
+      - Wed, 23 Dec 2026 14:59:03 GMT
+      ETag:
+      - W/"63ea1b85-e58"
+      Last-Modified:
+      - Mon, 13 Feb 2023 11:14:13 GMT
+      Server:
+      - GitHub.com
+      Vary:
+      - Accept-Encoding
+      Via:
+      - 1.1 varnish
+      X-Cache:
+      - HIT
+      X-Cache-Hits:
+      - '0'
+      X-Fastly-Request-ID:
+      - 88ddff2b7f23d0c95953e81903deaf48a108c45e
+      X-GitHub-Request-Id:
+      - 7502:0A59:F95E2B:12F434B:6B2BC063
+      X-Served-By:
+      - cache-vie6322-VIE
+      X-Timer:
+      - S1798037943.121962,VS0,VE163
+      content-length:
+      - '3672'
+      expires:
+      - Wed, 23 Dec 2026 12:46:52 GMT
+      x-github-edge-region:
+      - switzerlandnorth
+      x-proxy-cache:
+      - MISS
+    status:
+      code: 200
+      message: OK
+version: 1

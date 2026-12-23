@@ -3,6 +3,7 @@ import pytest
 pytest.importorskip("yaml_include", reason="PyYAML is required for tagpack tests")
 
 from graphsenselib.tagpack.cli import _load_taxonomies
+from tests.helpers import vcr_default_params
 
 TAXONOMY_URL = "https://graphsense.github.io"
 
@@ -29,6 +30,9 @@ def all_offline_tax_config():
     }
 
 
+# Replayed from a cassette: the fast tests run in the pre-commit hook and must
+# not need the network (delete the cassette to record the two files again).
+@pytest.mark.vcr(**vcr_default_params)
 def test_load_online_taxonomies_csv(online_tax_config):
     data = _load_taxonomies(online_tax_config)
 
