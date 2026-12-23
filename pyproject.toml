@@ -231,6 +231,12 @@ platforms = ["any"]
 # `make build-docker` and the publish workflow compute and pass it.
 version_scheme = "release-branch-semver"
 local_scheme = "node-and-date"
+# Only the library's bare `vX.Y.Z` tags: a release commit also carries the
+# `webapi-v*` tag (and others may carry `spark-v*`), and plain `git describe`
+# takes the newest tag on the commit, whatever its track.
+git_describe_command = [
+    "git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*",
+]
 
 
 [tool.setuptools.packages.find]

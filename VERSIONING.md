@@ -40,7 +40,12 @@ Configured in `pyproject.toml`:
 [tool.setuptools_scm]
 version_scheme = "release-branch-semver"
 local_scheme = "node-and-date"
+git_describe_command = [
+    "git", "describe", "--dirty", "--tags", "--long", "--match", "v[0-9]*",
+]
 ```
+
+`--match` keeps the other tracks' tags out: a release commit usually carries a `webapi-v*` tag too, and plain `git describe` takes the newest tag on the commit (v2.29.0 was built as 2.24.0 that way).
 
 What this produces, by branch state:
 
