@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
-## [Unreleased]
+## [2.29.0] - 2026-12-23
 
 The tag listing by label answers every page fast, for labels of any size and for callers of any access group; it has a new order and refuses labels shorter than three characters. API version 2.24.0. **Upgrading a tagstore needs the steps under "Upgrade" below.**
 
