@@ -15,6 +15,11 @@ gs_tagstore_db_url ?= 'postgresql+asyncpg://${POSTGRES_USER_TAGSTORE}:${POSTGRES
 
 all: format lint test build
 
+# The webapi tag publishes the Python client to PyPI, so a pre-release
+# library tag (-rc.N, -dev.N) does not create it: it comes with the stable
+# release. Afterwards the package version setuptools_scm derives must be the
+# library tag's (v2.29.0 was built as 2.24.0, the webapi tag on its commit);
+# if not, the tags made here are removed again.
 tag-version: check-api-bump
 	@set -e; \
 	git diff --exit-code; \
@@ -31,14 +36,24 @@ tag-version: check-api-bump
 	fi; \
 	if git rev-parse "$$client_tag" >/dev/null 2>&1; then \
 		echo "Tag $$client_tag already exists (skipping)"; \
+	elif [[ "$$lib_tag" == *-* ]]; then \
+		echo "Pre-release $$lib_tag: $$client_tag not created (it publishes the client; comes with the stable release)"; \
 	else \
 		git tag -a "$$client_tag" -m "Python client release $$client_tag (API $$api_ver)"; \
 		created_tags="$$created_tags $$client_tag"; \
 	fi; \
+	if [ "$$(git rev-parse "$$lib_tag^{commit}")" = "$$(git rev-parse HEAD)" ]; then \
+		scm_ver=$$(uv run python -m setuptools_scm | tail -n 1); \
+		if ! uv run python -c 'import sys; from packaging.version import Version as V; sys.exit(V(sys.argv[1]) != V(sys.argv[2]))' "$$scm_ver" "$${lib_tag#v}"; then \
+			echo "Package version would be $$scm_ver, not $${lib_tag#v}: is another tag on this commit taken for the version?"; \
+			for t in $$created_tags; do git tag -d "$$t"; done; \
+			exit 1; \
+		fi; \
+	fi; \
 	if [ -n "$$created_tags" ]; then \
 		echo "Created tags:$$created_tags"; \
 	else \
-		echo "No new tags created; both tags already exist"; \
+		echo "No new tags created"; \
 	fi
 
 # An image reports the API version of the commit it was built from, so a
