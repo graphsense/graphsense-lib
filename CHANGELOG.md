@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [Unreleased]
+
+### Library
+
+#### Fixed
+- **The ETH ingest accepts the two block fields of the Amsterdam (Glamsterdam) upgrade**, `blockAccessListHash` (EIP-7928) and `slotNumber` (EIP-7843). Without this the ingest stops with "Unknown RPC fields" at the first block after the upgrade (mainnet: 2027-01-26). Both fields are ignored, not stored.
+
 ## [2.29.1] - 2026-12-23
 
 Replaces 2.29.0, which was built with the wrong package version. No change to the API (2.24.0) or to the Python client.

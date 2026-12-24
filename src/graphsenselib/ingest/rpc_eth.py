@@ -225,6 +225,9 @@ _BLOCK_KNOWN_KEYS = frozenset(
 _BLOCK_BLACKLIST = frozenset(
     {
         "mixHash",  # PoW-era, post-merge repurposed as prevRandao
+        # Amsterdam (Glamsterdam), not stored:
+        "blockAccessListHash",  # EIP-7928: commitment to the block access list
+        "slotNumber",  # EIP-7843: beacon slot, follows from the timestamp
     }
 )
 
