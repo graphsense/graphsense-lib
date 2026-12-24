@@ -10,6 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Use one changelog file, but separate entries by track in each release window.
 
+## [Unreleased]
+
+### Library
+
+#### Fixed
+- **A cluster-mapping run (`tagpack-tool sync --rerun-cluster-mapping-with-env`, `tagstore insert-cluster-mappings`) no longer waits forever for a batch whose worker hangs.** The run waited for every batch without a limit and logged nothing while it waited, so one hanging worker held the sync and its lock until someone stopped it by hand. Now:
+  - While no batch finishes, the run logs a warning once a minute: how many batches are running, for how long, and which (network and size).
+  - After 15 minutes without a finished batch the worker pool is killed and replaced and the unfinished batches are mapped again (they are upserts). After two replacements the next stall fails the run with `PoolStalledError`.
+  - A batch that runs for 5 minutes writes the stacks of all threads of its worker to stderr (`Timeout (0:05:00)!`), and again every 5 minutes, so the log shows where it waits.
+  - The run closes its own graph datastore session before it starts the workers. They fork from the run's process, one per batch; with the session open, each fork happened next to the driver's running threads and could hand the child a lock that nothing releases. This is the likely cause of the hang, not a proven one.
+
 ## [2.29.1] - 2026-12-23
 
 Replaces 2.29.0, which was built with the wrong package version. No change to the API (2.24.0) or to the Python client.

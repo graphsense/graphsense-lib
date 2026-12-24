@@ -1,8 +1,10 @@
 # ruff: noqa: T201
+import faulthandler
 import hashlib
 import json
 import os
 import pathlib
+import queue
 import re
 import shutil
 import sys
@@ -10,7 +12,7 @@ import tempfile
 import threading
 import time
 import traceback
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import Pool, cpu_count
 
@@ -2152,6 +2154,10 @@ def _legacy_mappings_are_stale(per_network):
 # attempt stored as they are.
 CLUSTER_MAPPING_BATCH_ATTEMPTS = 2
 CLUSTER_MAPPING_RETRY_DELAY_S = 10
+# A batch that runs this long writes the stacks of all threads of its worker
+# to stderr, and again after every further interval: where a hanging batch
+# waits is then in the log. A batch normally takes seconds.
+CLUSTER_MAPPING_BATCH_STACK_DUMP_AFTER_S = 300
 
 
 class ClusterMappingBatchError(RuntimeError):
@@ -2232,6 +2238,32 @@ def insert_cluster_mapping_wp(
     network, ks_mapping, args, batch, fresh, legacy_rerun=True
 ):
     """Map one batch of addresses (pool worker); retried once on any error."""
+    dumping = _dump_stacks_if_still_running(CLUSTER_MAPPING_BATCH_STACK_DUMP_AFTER_S)
+    try:
+        return _insert_cluster_mapping_attempts(
+            network, ks_mapping, args, batch, fresh, legacy_rerun
+        )
+    finally:
+        if dumping:
+            faulthandler.cancel_dump_traceback_later()
+
+
+def _dump_stacks_if_still_running(seconds):
+    """Arm faulthandler to write every thread's stack to stderr after
+    ``seconds`` and again after each further ``seconds``, until it is
+    cancelled. Its watchdog thread needs no interpreter lock, so it also
+    reports a worker that is blocked for good. False if stderr has no file
+    descriptor to write to."""
+    try:
+        faulthandler.dump_traceback_later(seconds, repeat=True)
+    except (AttributeError, OSError, ValueError):
+        return False
+    return True
+
+
+def _insert_cluster_mapping_attempts(
+    network, ks_mapping, args, batch, fresh, legacy_rerun
+):
     # Each regime commits on its own, so the rows that a failed attempt stored
     # are unchanged rows for the next one. The count goes over all attempts:
     # "0 new, 0 changed" must mean that the batch wrote nothing.
@@ -2381,42 +2413,166 @@ def _address_batches(rows, columns, batch_size, networks):
 
 
 POOL_PROGRESS_INTERVAL_S = 60
+# No workpackage finished for this long although some are running: their
+# workers are taken to hang. A cluster-mapping batch normally takes seconds.
+POOL_STALL_TIMEOUT_S = 900
+# A stalled pool is replaced this often in one run; each time the
+# workpackages it did not finish are run again in the new pool.
+POOL_STALL_RESTARTS = 2
+# How often the pool is looked at while no workpackage finishes.
+POOL_POLL_INTERVAL_S = 1
+# How long a pool that is being ended gets before its workers are killed.
+POOL_TERMINATE_GRACE_S = 10
 
 
-def _map_in_pool(function, workpackages, processes, in_flight):
+class PoolStalledError(RuntimeError):
+    """The worker pool stopped finishing workpackages, also after it was
+    replaced ``POOL_STALL_RESTARTS`` times."""
+
+
+def _stop_stalled_pool(pool):
+    """End a pool whose workers may hang, without waiting for them forever.
+
+    ``terminate()`` sends the workers SIGTERM and then waits for each of them;
+    a worker that is blocked outside the interpreter never handles the
+    signal. So it runs in a thread, and the workers that are still alive
+    after ``POOL_TERMINATE_GRACE_S`` are killed. Not the other way round: an
+    idle worker killed while it waits for a task keeps the task queue's lock,
+    and ``terminate()`` then waits for that lock.
+    """
+    workers = list(getattr(pool, "_pool", ()))
+    stopping = threading.Thread(target=pool.terminate, daemon=True)
+    stopping.start()
+    stopping.join(POOL_TERMINATE_GRACE_S)
+    if not stopping.is_alive():
+        return
+    for worker in workers:
+        kill = getattr(worker, "kill", None)  # a ThreadPool's workers have none
+        if kill is not None and worker.is_alive():
+            logger.warning(f"Pool worker {worker.pid} did not stop; killing it.")
+            kill()
+    stopping.join(POOL_TERMINATE_GRACE_S)
+    if stopping.is_alive():
+        logger.warning("The stalled worker pool did not shut down; leaving it behind.")
+
+
+def _map_in_pool(function, workpackages, processes, in_flight, describe=None):
     """``Pool.starmap`` that reads ``workpackages`` as the workers need them.
 
     At most ``in_flight`` workpackages are handed to the pool and not yet
     finished. Like ``starmap`` it waits for all of them, then returns their
     results in order or raises the first error. Logs the number of finished
-    workpackages at most every ``POOL_PROGRESS_INTERVAL_S`` seconds.
+    workpackages at most every ``POOL_PROGRESS_INTERVAL_S`` seconds, and
+    while none finishes a warning with how many are running and for how long
+    (``describe`` turns a workpackage into a few words for it).
+
+    A pool that finishes nothing for ``POOL_STALL_TIMEOUT_S`` seconds is
+    killed and replaced, and its unfinished workpackages run again: they
+    must be safe to repeat. After ``POOL_STALL_RESTARTS`` replacements the
+    next stall raises ``PoolStalledError``.
     """
-    free = threading.BoundedSemaphore(in_flight)
-    start = last_logged = time.monotonic()
-    finished = 0
+    start = last_logged = last_finished = time.monotonic()
+    todo = enumerate(workpackages)
+    again = deque()  # (index, workpackage) of a stalled pool
+    running = {}  # index -> (workpackage, handed out at)
+    outcomes = {}  # index -> (succeeded, result or error)
+    done = queue.SimpleQueue()
+    restarts = 0
 
-    # Both callbacks run in the pool's one result thread, so no lock.
-    def release(_):
-        nonlocal finished, last_logged
-        free.release()
-        finished += 1
-        now = time.monotonic()
-        if now - last_logged >= POOL_PROGRESS_INTERVAL_S:
-            last_logged = now
-            logger.info(f"{finished} batches finished after {now - start:.0f}s")
+    def running_now(now):
+        """A few words on the workpackages that are running, longest first."""
+        longest = sorted(running.items(), key=lambda item: item[1][1])
+        text = f"{len(running)} running, the longest for {now - longest[0][1][1]:.0f}s"
+        if describe is not None:
+            shown = ", ".join(describe(wp) for _, (wp, _) in longest[:3])
+            text += f" ({shown}{', ...' if len(longest) > 3 else ''})"
+        return text
 
-    results = []
-    with Pool(processes=processes, maxtasksperchild=1) as pool:
-        for workpackage in workpackages:
-            free.acquire()
-            results.append(
-                pool.apply_async(
-                    function, workpackage, callback=release, error_callback=release
+    pool = Pool(processes=processes, maxtasksperchild=1)
+    try:
+        while True:
+            while len(running) < in_flight:
+                index, workpackage = (
+                    again.popleft() if again else next(todo, (None, None))
                 )
-            )
+                if index is None:
+                    break
+                running[index] = (workpackage, time.monotonic())
+                # Both callbacks run in the pool's result thread and only
+                # pass the outcome on; this thread does the bookkeeping.
+                pool.apply_async(
+                    function,
+                    workpackage,
+                    callback=lambda value, i=index: done.put((i, True, value)),
+                    error_callback=lambda error, i=index: done.put((i, False, error)),
+                )
+            if not running:
+                break
+
+            try:
+                index, succeeded, value = done.get(timeout=POOL_POLL_INTERVAL_S)
+            except queue.Empty:
+                now = time.monotonic()
+                # Quiet since the last result, or since the oldest running
+                # workpackage was handed out if that was later (reading the
+                # next workpackages can take long by itself).
+                quiet = now - max(
+                    last_finished, min(since for _, since in running.values())
+                )
+                if quiet >= POOL_STALL_TIMEOUT_S:
+                    stalled = f"No batch finished for {quiet:.0f}s: {running_now(now)}."
+                    if restarts >= POOL_STALL_RESTARTS:
+                        raise PoolStalledError(
+                            f"{stalled} The worker pool was already replaced "
+                            f"{restarts} times; giving up."
+                        )
+                    restarts += 1
+                    logger.error(
+                        f"{stalled} Killing the worker pool and running them "
+                        f"again in a new one (restart {restarts} of "
+                        f"{POOL_STALL_RESTARTS})."
+                    )
+                    _stop_stalled_pool(pool)
+                    pool = Pool(processes=processes, maxtasksperchild=1)
+                    for stuck in sorted(running):
+                        again.append((stuck, running.pop(stuck)[0]))
+                    last_finished = last_logged = time.monotonic()
+                elif (
+                    quiet >= POOL_PROGRESS_INTERVAL_S
+                    and now - last_logged >= POOL_PROGRESS_INTERVAL_S
+                ):
+                    last_logged = now
+                    logger.warning(
+                        f"No batch finished for {quiet:.0f}s ({len(outcomes)} "
+                        f"finished after {now - start:.0f}s): {running_now(now)}. "
+                        f"The pool is replaced after {POOL_STALL_TIMEOUT_S}s "
+                        "without a finished batch."
+                    )
+                continue
+
+            if index not in running:
+                continue  # finished by a pool that was replaced meanwhile
+            del running[index]
+            outcomes[index] = (succeeded, value)
+            now = last_finished = time.monotonic()
+            if now - last_logged >= POOL_PROGRESS_INTERVAL_S:
+                last_logged = now
+                logger.info(
+                    f"{len(outcomes)} batches finished after {now - start:.0f}s"
+                )
         pool.close()
         pool.join()
-    return [result.get() for result in results]
+    except BaseException:
+        _stop_stalled_pool(pool)
+        raise
+
+    results = []
+    for index in range(len(outcomes)):
+        succeeded, value = outcomes[index]
+        if not succeeded:
+            raise value
+        results.append(value)
+    return results
 
 
 def insert_cluster_mapping(
@@ -2524,11 +2680,18 @@ def insert_cluster_mapping(
         )
     )
 
+    # The workers fork from this process, one per batch, for the whole run.
+    # Everything asked of the graph datastore above is answered by now, so
+    # its session is closed first: a fork while the driver's threads are at
+    # work can leave the child with a lock that nothing releases.
+    gs.close()
+
     processed_workpackages = _map_in_pool(
         insert_cluster_mapping_wp,
         workpackages,
         processes=nr_workers,
         in_flight=2 * nr_workers,
+        describe=lambda wp: f"{wp[0]} batch of {len(wp[3])} addresses",
     )
 
     # Per network and regime: the addresses the graph datastore resolved, and
