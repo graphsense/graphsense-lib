@@ -23,14 +23,14 @@
 # resolve `FROM python-base` as an image. It bumps both lines in one PR.
 # =============================================================================
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
-FROM eclipse-temurin:11-jre-jammy@sha256:48414c3b3b3476fd38078ebb2e4b21a1e62d6ff6ccf8981d4d9e226e7cca3c34 AS java11
+FROM eclipse-temurin:11-jre-jammy@sha256:89de345dad2c8d1049b3239536789c510dc0477fb021a4dd78c4a83202b604bb AS java11
 
 # =============================================================================
 # Stage 1: builder — compiles the Python wheel and the Rust clustering wheel.
 # Carries gcc/g++/make/cmake/curl/binutils/rust/libpq-dev; none of it leaks
 # into the runtime image.
 # =============================================================================
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS builder
+FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7 AS builder
 COPY --from=uv /uv /uvx /bin/
 
 ENV UV_ONLY_BINARY=1
@@ -109,7 +109,7 @@ RUN make build
 # Stage 2: runtime — fresh slim base, only the wheels and runtime OS deps.
 # This is the image that ships.
 # =============================================================================
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
 COPY --from=uv /uv /uvx /bin/
 
 LABEL org.opencontainers.image.title="graphsense-lib"
