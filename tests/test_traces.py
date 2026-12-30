@@ -4,6 +4,8 @@ Verifies that the trace processing logic (parse, status calculation,
 ID generation, indexing) produces the same output as ethereum-etl.
 """
 
+import pytest
+
 from graphsenselib.ingest.traces import (
     calculate_trace_ids,
     calculate_trace_indexes,
@@ -98,6 +100,48 @@ def test_parse_raw_trace_create():
     assert trace["to_address"] == "0xccc"
     assert trace["input"] == "0x6060"
     assert trace["output"] == "0x6060"
+
+
+@pytest.mark.parametrize(
+    "trace_type, action, result",
+    [
+        (
+            "call",
+            {"callType": "call", "from": "0xaaa", "to": "0xbbb", "input": "0x"},
+            {"output": "0x"},
+        ),
+        (
+            "create",
+            {"creationMethod": "create", "from": "0xaaa", "init": "0x6060"},
+            {"address": "0xccc", "code": "0x6060"},
+        ),
+    ],
+)
+def test_amsterdam_state_gas_fields_are_accepted(trace_type, action, result):
+    """Amsterdam adds the state gas to call and create frames; the parser
+    ignores it."""
+    raw = {
+        "action": {**action, "value": "0x1", "gas": "0x10000"},
+        "result": {**result, "gasUsed": "0x5000"},
+        "subtraces": 0,
+        "traceAddress": [],
+        "transactionHash": "0xdeadbeef",
+        "transactionPosition": 0,
+        "type": trace_type,
+    }
+    amsterdam = {
+        **raw,
+        "action": {**raw["action"], "stateGasReservoir": "0x0"},
+        "result": {**raw["result"], "stateGasUsed": "-0x5"},
+    }
+
+    assert parse_raw_trace(amsterdam, 100) == parse_raw_trace(raw, 100)
+
+
+def test_unknown_trace_field_is_refused():
+    raw = {"type": "call", "action": {"notAField": "0x1"}}
+    with pytest.raises(ValueError, match="Unknown RPC fields .*notAField"):
+        parse_raw_trace(raw, 100)
 
 
 def test_parse_raw_trace_create_reverted_erigon_38():

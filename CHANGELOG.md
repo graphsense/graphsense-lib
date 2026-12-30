@@ -15,7 +15,7 @@ Use one changelog file, but separate entries by track in each release window.
 ### Library
 
 #### Fixed
-- **The ETH ingest accepts the two block fields of the Amsterdam (Glamsterdam) upgrade**, `blockAccessListHash` (EIP-7928) and `slotNumber` (EIP-7843). Without this the ingest stops with "Unknown RPC fields" at the first block after the upgrade (mainnet: 2027-01-26). Both fields are ignored, not stored.
+- **The ETH ingest accepts the two block fields of the Amsterdam (Glamsterdam) upgrade**, `blockAccessListHash` (EIP-7928) and `slotNumber` (EIP-7843). Without this the ingest stops with "Unknown RPC fields" at the first block after the upgrade (mainnet: 2027-01-26). Both fields are ignored, not stored. The same goes for the state gas (EIP-8037) that Erigon adds to every call and create trace: `stateGasReservoir` and `stateGasUsed`.
 
 ## [2.29.1] - 2026-12-23
 

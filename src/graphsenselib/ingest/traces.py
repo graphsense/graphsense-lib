@@ -46,9 +46,11 @@ _ACTION_KEYS = {
     "reward": frozenset({"author", "value", "rewardType"}),
 }
 
+# Amsterdam (Glamsterdam), EIP-8037: Erigon reports the state gas of every call
+# and create frame next to its execution gas, also when it is zero. Not stored.
 _ACTION_BLACKLIST = {
-    "call": frozenset(),
-    "create": frozenset(),
+    "call": frozenset({"stateGasReservoir"}),
+    "create": frozenset({"stateGasReservoir"}),
     "suicide": frozenset(),
     "reward": frozenset(),
 }
@@ -63,8 +65,8 @@ _RESULT_KEYS = {
 }
 
 _RESULT_BLACKLIST = {
-    "call": frozenset(),
-    "create": frozenset(),
+    "call": frozenset({"stateGasUsed"}),
+    "create": frozenset({"stateGasUsed"}),
     "suicide": frozenset(),
     "reward": frozenset(),
 }
